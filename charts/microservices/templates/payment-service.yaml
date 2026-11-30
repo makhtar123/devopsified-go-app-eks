@@ -1,0 +1,62 @@
+{{- $service := .Values.services.paymentService -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-service
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  selector:
+    app: payment-service
+  ports:
+  - protocol: TCP
+    port: 8083
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-service-deployment
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app: payment-service
+spec:
+  replicas: {{ $service.replicaCount }}
+  selector:
+    matchLabels:
+      app: payment-service
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ list .Values.secrets.database .Values.secrets.databaseRevision .Values.sqs.configMapName .Values.sqs.configRevision | toJson | sha256sum | quote }}
+      labels:
+        app: payment-service
+    spec:
+      serviceAccountName: {{ .Values.sqs.producerServiceAccountName | quote }}
+      containers:
+      - name: payment-service
+        image: {{ printf "%s:%s" $service.image.repository $service.image.tag | quote }}
+{{- with $service.resources }}
+        resources:
+{{- toYaml . | nindent 10 }}
+{{- end }}
+        env:
+        - name: AWS_REGION
+          valueFrom:
+            configMapKeyRef:
+              name: {{ .Values.sqs.configMapName | quote }}
+              key: AWS_REGION
+        - name: SQS_QUEUE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: {{ .Values.sqs.configMapName | quote }}
+              key: SQS_QUEUE_URL
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.secrets.database | quote }}
+              key: DATABASE_URL
+        ports:
+        - containerPort: 8083
+          name: http
+{{- with .Values.httpProbes }}
+{{- toYaml . | nindent 8 }}
+{{- end }}

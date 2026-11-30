@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"strings"
 	"sync"
 	"syscall"
@@ -103,10 +104,10 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 	// In production this would validate against a user database
 	// For this project, accept any email/password and return a JWT
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"sub":   req.Email,
-		"role":  "customer",
-		"exp":   time.Now().Add(24 * time.Hour).Unix(),
-		"iat":   time.Now().Unix(),
+		"sub":  req.Email,
+		"role": "customer",
+		"exp":  time.Now().Add(24 * time.Hour).Unix(),
+		"iat":  time.Now().Unix(),
 	})
 
 	tokenString, err := token.SignedString(jwtSecret)
@@ -199,6 +200,12 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 	// Find matching route
 	for prefix, targetURL := range routes {
 		if strings.HasPrefix(r.URL.Path, prefix) {
+			upstreamPath := "/" + strings.TrimLeft(strings.TrimPrefix(r.URL.Path, prefix), "/")
+			canonicalPath := path.Clean(upstreamPath)
+			if canonicalPath == "/internal" || strings.HasPrefix(canonicalPath, "/internal/") {
+				httpError(w, "not found", http.StatusNotFound)
+				return
+			}
 			target, err := url.Parse(targetURL)
 			if err != nil {
 				httpError(w, "bad upstream config", http.StatusInternalServerError)
@@ -212,10 +219,8 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 			}
 
 			// Strip the route prefix for downstream
-			r.URL.Path = strings.TrimPrefix(r.URL.Path, prefix)
-			if r.URL.Path == "" {
-				r.URL.Path = "/"
-			}
+			r.URL.Path = upstreamPath
+			r.URL.RawPath = ""
 			r.Header.Set("X-Forwarded-For", r.RemoteAddr)
 			r.Header.Set("X-Request-ID", fmt.Sprintf("%d", time.Now().UnixNano()))
 
@@ -307,5 +312,3 @@ func gracefulShutdown(server *http.Server) {
 		server.Shutdown(ctx)
 	})
 }
-
-

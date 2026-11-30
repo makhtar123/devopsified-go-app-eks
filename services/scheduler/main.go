@@ -101,38 +101,21 @@ func runEvery(ctx context.Context, interval time.Duration, name string, fn func(
 
 // expireReservations releases inventory reservations that have expired
 func expireReservations() {
-	// Find expired reservations and release them
-	rows, err := db.Query(
-		`SELECT r.order_id, r.product_id, r.quantity
-		 FROM reservations r
-		 WHERE r.status = 'active' AND r.expires_at < NOW()`,
-	)
+	var count int
+	err := db.QueryRow(`
+		WITH expired AS (
+			UPDATE reservations SET status = 'expired' WHERE status = 'active' AND expires_at < NOW()
+			RETURNING product_id, quantity
+		), totals AS (
+			SELECT product_id, SUM(quantity) AS quantity FROM expired GROUP BY product_id
+		), updated AS (
+			UPDATE products p SET reserved = p.reserved - totals.quantity, updated_at = NOW()
+			FROM totals WHERE p.id = totals.product_id
+		) SELECT COUNT(*) FROM expired`).Scan(&count)
 	if err != nil {
-		log.Printf("expire_reservations query error: %v", err)
+		log.Printf("expire_reservations error: %v", err)
 		return
 	}
-	defer rows.Close()
-
-	count := 0
-	for rows.Next() {
-		var orderID int
-		var productID string
-		var quantity int
-		rows.Scan(&orderID, &productID, &quantity)
-
-		tx, err := db.Begin()
-		if err != nil {
-			log.Printf("expire_reservations begin error: %v", err)
-			continue
-		}
-		tx.Exec("UPDATE products SET reserved = GREATEST(reserved - $1, 0), updated_at = NOW() WHERE id = $2",
-			quantity, productID)
-		tx.Exec("UPDATE reservations SET status = 'expired' WHERE order_id = $1 AND product_id = $2 AND status = 'active'",
-			orderID, productID)
-		tx.Commit()
-		count++
-	}
-
 	if count > 0 {
 		log.Printf("Expired %d reservations", count)
 	}

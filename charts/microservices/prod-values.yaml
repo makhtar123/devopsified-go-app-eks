@@ -1,0 +1,70 @@
+# Starting resource settings for the application workloads.
+# Keep the worker at its default concurrency until multi-worker processing is tested.
+services:
+  apiGateway:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
+
+  dashboardApi:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: 150m
+        memory: 128Mi
+      limits:
+        memory: 256Mi
+
+  inventoryService:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: 150m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
+
+  notificationService:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: 150m
+
+  orderService:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
+
+  paymentService:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: 150m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
+
+  shippingService:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: 150m
+        memory: 256Mi
+      limits:
+        memory: 512Mi
+
+  worker:
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+      limits:
+        memory: 512Mi

@@ -65,7 +65,10 @@ func main() {
 	mux.HandleFunc("/products", handleProducts)
 	mux.HandleFunc("/products/", handleProduct)
 	mux.HandleFunc("/reserve", handleReserve)
+	mux.HandleFunc("/reserve-once", handleReserve)
 	mux.HandleFunc("/release", handleRelease)
+	mux.HandleFunc("/internal/commit-reservation", handleRelease)
+	mux.HandleFunc("/internal/cancel-reservation", handleRelease)
 	mux.HandleFunc("/low-stock", handleLowStock)
 
 	port := getEnv("PORT", "8082")
@@ -120,6 +123,10 @@ func migrate() {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_reservations_order ON reservations(order_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_reservations_status ON reservations(status)`,
+		`CREATE TABLE IF NOT EXISTS order_event_reservations (
+			order_id INTEGER PRIMARY KEY,
+			expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+		)`,
 	}
 	for _, m := range migrations {
 		if _, err := db.Exec(m); err != nil {
@@ -233,7 +240,21 @@ func handleReserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := db.Begin()
+	reserveOnce := r.URL.Path == "/reserve-once"
+	if reserveOnce {
+		if req.OrderID <= 0 || len(req.Items) == 0 {
+			httpError(w, "order_id and items required", http.StatusBadRequest)
+			return
+		}
+		for _, item := range req.Items {
+			if item.ProductID == "" || item.Quantity <= 0 {
+				httpError(w, "product_id and positive quantity required", http.StatusBadRequest)
+				return
+			}
+		}
+	}
+
+	tx, err := db.BeginTx(r.Context(), nil)
 	if err != nil {
 		httpError(w, "transaction failed", http.StatusInternalServerError)
 		return
@@ -241,16 +262,51 @@ func handleReserve(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 
 	expiresAt := time.Now().Add(15 * time.Minute)
+	code := http.StatusCreated
 
-	for _, item := range req.Items {
+	items := req.Items
+	if reserveOnce {
+		// Record the order in the same transaction as the stock updates.
+		err := tx.QueryRow(
+			`INSERT INTO order_event_reservations (order_id, expires_at) VALUES ($1, $2)
+			 ON CONFLICT (order_id) DO NOTHING RETURNING expires_at`,
+			req.OrderID, expiresAt,
+		).Scan(&expiresAt)
+		if err == sql.ErrNoRows {
+			var usable bool
+			err = tx.QueryRow(
+				`SELECT e.expires_at, EXISTS (
+				    SELECT 1 FROM reservations r WHERE r.order_id = e.order_id
+				    AND (r.status = 'committed' OR (r.status = 'active' AND r.expires_at > NOW()))
+				  )
+				  FROM order_event_reservations e WHERE e.order_id = $1`, req.OrderID,
+			).Scan(&expiresAt, &usable)
+			if err == nil && !usable {
+				httpError(w, "reservation is no longer usable", http.StatusConflict)
+				return
+			}
+			items = nil
+			code = http.StatusOK
+		}
+		if err != nil {
+			httpError(w, "reservation tracking failed", http.StatusInternalServerError)
+			return
+		}
+	}
+
+	for _, item := range items {
 		// Check available stock with row lock
 		var stock, reserved int
 		err := tx.QueryRow(
 			"SELECT stock, reserved FROM products WHERE id = $1 FOR UPDATE",
 			item.ProductID,
 		).Scan(&stock, &reserved)
-		if err != nil {
+		if err == sql.ErrNoRows {
 			httpError(w, fmt.Sprintf("product %s not found", item.ProductID), http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			httpError(w, "product lookup failed", http.StatusInternalServerError)
 			return
 		}
 
@@ -283,7 +339,7 @@ func handleReserve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
+	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"order_id":   req.OrderID,
 		"status":     "reserved",
@@ -305,54 +361,60 @@ func handleRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(r.Context(), nil)
 	if err != nil {
 		httpError(w, "transaction failed", http.StatusInternalServerError)
 		return
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.Query(
-		"SELECT product_id, quantity FROM reservations WHERE order_id = $1 AND status = 'active'",
-		req.OrderID,
-	)
+	status := "released"
+	committing := r.URL.Path == "/internal/commit-reservation"
+	if committing {
+		status = "committed"
+	}
+	restoreCommitted := r.URL.Path == "/internal/cancel-reservation"
+	var count int
+	err = tx.QueryRowContext(r.Context(), `
+		WITH selected AS (
+			SELECT id, status FROM reservations WHERE order_id = $1
+			  AND ((status = 'active' AND ($2 <> 'committed' OR expires_at > NOW()))
+			    OR ($3 AND status = 'committed'))
+			FOR UPDATE
+		), changed AS (
+			UPDATE reservations r SET status = $2 FROM selected s WHERE r.id = s.id
+			RETURNING r.product_id, r.quantity, s.status AS old_status
+		), totals AS (
+			SELECT product_id,
+			  COALESCE(SUM(quantity) FILTER (WHERE old_status = 'active'), 0) AS reserved,
+			  COALESCE(SUM(quantity) FILTER (WHERE old_status = 'committed'), 0) AS restored
+			FROM changed GROUP BY product_id
+		), updated AS (
+			UPDATE products p SET reserved = p.reserved - totals.reserved,
+			  stock = p.stock + totals.restored - CASE WHEN $2 = 'committed' THEN totals.reserved ELSE 0 END,
+			  updated_at = NOW()
+			FROM totals WHERE p.id = totals.product_id
+		) SELECT COUNT(*) FROM changed`, req.OrderID, status, restoreCommitted).Scan(&count)
 	if err != nil {
-		httpError(w, "query failed", http.StatusInternalServerError)
+		httpError(w, "reservation update failed", http.StatusInternalServerError)
 		return
 	}
-
-	type item struct {
-		productID string
-		quantity  int
-	}
-	var items []item
-	for rows.Next() {
-		var it item
-		if err := rows.Scan(&it.productID, &it.quantity); err != nil {
-			rows.Close()
-			httpError(w, "scan failed", http.StatusInternalServerError)
+	if committing && count == 0 {
+		var committed bool
+		err := tx.QueryRowContext(r.Context(),
+			"SELECT EXISTS (SELECT 1 FROM reservations WHERE order_id = $1 AND status = 'committed')",
+			req.OrderID,
+		).Scan(&committed)
+		if err != nil {
+			httpError(w, "reservation lookup failed", http.StatusInternalServerError)
 			return
 		}
-		items = append(items, it)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		httpError(w, "iteration failed", http.StatusInternalServerError)
-		return
-	}
-
-	for _, it := range items {
-		if _, err := tx.Exec("UPDATE products SET reserved = reserved - $1, updated_at = NOW() WHERE id = $2",
-			it.quantity, it.productID); err != nil {
-			httpError(w, "release update failed", http.StatusInternalServerError)
+		if !committed {
+			httpError(w, "no active reservation", http.StatusConflict)
 			return
 		}
 	}
 
-	if _, err := tx.Exec("UPDATE reservations SET status = 'released' WHERE order_id = $1 AND status = 'active'", req.OrderID); err != nil {
-		httpError(w, "release update failed", http.StatusInternalServerError)
-		return
-	}
 	if err := tx.Commit(); err != nil {
 		httpError(w, "commit failed", http.StatusInternalServerError)
 		return
@@ -361,7 +423,7 @@ func handleRelease(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"order_id": req.OrderID,
-		"released": len(items),
+		"released": count,
 	})
 }
 

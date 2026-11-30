@@ -13,10 +13,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	_ "github.com/lib/pq"
 )
 
 var db *sql.DB
+var (
+	sqsClient *sqs.Client
+	queueURL  string
+)
 
 type Order struct {
 	ID         int             `json:"id"`
@@ -71,6 +78,18 @@ func main() {
 
 	waitForDB()
 	migrate()
+
+	queueURL = os.Getenv("SQS_QUEUE_URL")
+	if queueURL != "" {
+		cfg, err := config.LoadDefaultConfig(context.Background())
+		if err != nil {
+			log.Fatalf("Load SQS configuration: %v", err)
+		}
+		if cfg.Region == "" {
+			log.Fatal("AWS_REGION is required when SQS_QUEUE_URL is set")
+		}
+		sqsClient = sqs.NewFromConfig(cfg)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -220,7 +239,7 @@ func createOrder(w http.ResponseWriter, r *http.Request) {
 	)
 
 	// Publish to SQS for downstream services (inventory reservation, etc.)
-	publishEvent("order.created", map[string]interface{}{
+	publishEvent(r.Context(), "order.created", map[string]interface{}{
 		"order_id":    orderID,
 		"customer_id": customerID,
 		"items":       req.Items,
@@ -307,6 +326,7 @@ func handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		OrderID   int    `json:"order_id"`
 		NewStatus string `json:"new_status"`
+		OldStatus string `json:"old_status"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpError(w, "invalid request body", http.StatusBadRequest)
@@ -318,6 +338,11 @@ func handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	err := db.QueryRow("SELECT status FROM orders WHERE id = $1", req.OrderID).Scan(&currentStatus)
 	if err != nil {
 		httpError(w, "order not found", http.StatusNotFound)
+		return
+	}
+
+	if req.OldStatus != "" && req.OldStatus != currentStatus {
+		httpError(w, "order status changed concurrently", http.StatusConflict)
 		return
 	}
 
@@ -340,24 +365,50 @@ func handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = db.Exec(
-		"UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2",
-		req.NewStatus, req.OrderID,
+	tx, err := db.BeginTx(r.Context(), nil)
+	if err != nil {
+		httpError(w, "order transaction failed", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(r.Context(),
+		"UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 AND status = $3",
+		req.NewStatus, req.OrderID, currentStatus,
 	)
 	if err != nil {
 		httpError(w, "failed to update order", http.StatusInternalServerError)
 		return
 	}
 
+	updated, err := result.RowsAffected()
+	if err != nil {
+		httpError(w, "failed to verify order update", http.StatusInternalServerError)
+		return
+	}
+	if updated == 0 {
+		httpError(w, "order status changed concurrently", http.StatusConflict)
+		return
+	}
+
 	// Record event
-	db.Exec(
+	_, err = tx.ExecContext(r.Context(),
 		`INSERT INTO order_events (order_id, event_type, old_status, new_status)
 		 VALUES ($1, 'status_changed', $2, $3)`,
 		req.OrderID, currentStatus, req.NewStatus,
 	)
 
+	if err != nil {
+		httpError(w, "failed to record status change", http.StatusInternalServerError)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		httpError(w, "failed to commit status change", http.StatusInternalServerError)
+		return
+	}
+
 	// Publish event
-	publishEvent("order.status_changed", map[string]interface{}{
+	publishEvent(r.Context(), "order.status_changed", map[string]interface{}{
 		"order_id":   req.OrderID,
 		"old_status": currentStatus,
 		"new_status": req.NewStatus,
@@ -371,10 +422,10 @@ func handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func publishEvent(eventType string, payload map[string]interface{}) {
-	sqsQueue := os.Getenv("SQS_QUEUE_URL")
-	if sqsQueue == "" {
-		log.Printf("Event (no SQS): %s %v", eventType, payload)
+func publishEvent(ctx context.Context, eventType string, payload map[string]interface{}) {
+	if sqsClient == nil {
+		log.Printf("SQS publishing disabled: event=%s order_id=%v",
+			eventType, payload["order_id"])
 		return
 	}
 
@@ -383,9 +434,29 @@ func publishEvent(eventType string, payload map[string]interface{}) {
 		"payload":   payload,
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	}
-	data, _ := json.Marshal(event)
-	log.Printf("Event -> SQS: %s", string(data))
-	// Students implement actual SQS SendMessage here
+
+	body, err := json.Marshal(event)
+	if err != nil {
+		log.Printf("Encode SQS event %s for order %v: %v",
+			eventType, payload["order_id"], err)
+		return
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	result, err := sqsClient.SendMessage(sendCtx, &sqs.SendMessageInput{
+		QueueUrl:    aws.String(queueURL),
+		MessageBody: aws.String(string(body)),
+	})
+	if err != nil {
+		log.Printf("Send SQS event %s for order %v: %v",
+			eventType, payload["order_id"], err)
+		return
+	}
+
+	log.Printf("Published SQS event: type=%s order_id=%v message_id=%s",
+		eventType, payload["order_id"], aws.ToString(result.MessageId))
 }
 
 func httpError(w http.ResponseWriter, msg string, code int) {

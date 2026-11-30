@@ -14,10 +14,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	_ "github.com/lib/pq"
 )
 
 var db *sql.DB
+var (
+	sqsClient *sqs.Client
+	queueURL  string
+)
 
 func main() {
 	dbURL := os.Getenv("DATABASE_URL")
@@ -38,10 +45,24 @@ func main() {
 	waitForDB()
 	migrate()
 
+	queueURL = os.Getenv("SQS_QUEUE_URL")
+	if queueURL != "" {
+		cfg, err := config.LoadDefaultConfig(context.Background())
+		if err != nil {
+			log.Fatalf("Load SQS configuration: %v", err)
+		}
+		if cfg.Region == "" {
+			log.Fatal("AWS_REGION is required when SQS_QUEUE_URL is set")
+		}
+		sqsClient = sqs.NewFromConfig(cfg)
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/healthz", handleHealth)
 	mux.HandleFunc("/charge", handleCharge)
+	mux.HandleFunc("/internal/charge-once", handleCharge)
+	mux.HandleFunc("/internal/refund-order-once", handleRefund)
 	mux.HandleFunc("/refund", handleRefund)
 	mux.HandleFunc("/ledger", handleLedger)
 	mux.HandleFunc("/balance/", handleBalance)
@@ -144,6 +165,13 @@ func handleCharge(w http.ResponseWriter, r *http.Request) {
 	}
 
 	paymentID := generatePaymentID()
+	if r.URL.Path == "/internal/charge-once" {
+		if req.OrderID <= 0 || req.CustomerID == "" {
+			httpError(w, "order_id and customer_id required", http.StatusBadRequest)
+			return
+		}
+		paymentID = fmt.Sprintf("order_charge_%d", req.OrderID)
+	}
 	currency := req.Currency
 	if currency == "" {
 		currency = "GBP"
@@ -155,41 +183,50 @@ func handleCharge(w http.ResponseWriter, r *http.Request) {
 		status = "failed"
 	}
 
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(r.Context(), nil)
 	if err != nil {
 		httpError(w, "transaction failed", http.StatusInternalServerError)
 		return
 	}
 	defer tx.Rollback()
 
-	_, err = tx.Exec(
+	var insertedID string
+	err = tx.QueryRow(
 		`INSERT INTO payments (id, order_id, customer_id, amount, currency, status, method)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		 ON CONFLICT (id) DO NOTHING RETURNING id`,
 		paymentID, req.OrderID, req.CustomerID, req.Amount, currency, status, req.Method,
-	)
+	).Scan(&insertedID)
+	if err == sql.ErrNoRows && r.URL.Path == "/internal/charge-once" {
+		err = tx.QueryRow("SELECT status, amount, currency FROM payments WHERE id = $1", paymentID).
+			Scan(&status, &req.Amount, &currency)
+		if err == nil {
+			writeChargeResult(w, paymentID, req.OrderID, req.Amount, currency, status)
+			return
+		}
+	}
 	if err != nil {
 		httpError(w, "failed to process payment", http.StatusInternalServerError)
 		return
 	}
 
 	if status == "completed" {
-		// Double-entry: debit customer, credit revenue
-		tx.Exec(
-			`INSERT INTO ledger_entries (payment_id, entry_type, debit, currency, description)
-			 VALUES ($1, 'charge', $2, $3, $4)`,
+		if _, err := tx.Exec(
+			`INSERT INTO ledger_entries (payment_id, entry_type, debit, credit, currency, description)
+			 VALUES ($1, 'charge', $2, 0, $3, $4), ($1, 'revenue', 0, $2, $3, $4)`,
 			paymentID, req.Amount, currency, fmt.Sprintf("Order #%d payment", req.OrderID),
-		)
-		tx.Exec(
-			`INSERT INTO ledger_entries (payment_id, entry_type, credit, currency, description)
-			 VALUES ($1, 'revenue', $2, $3, $4)`,
-			paymentID, req.Amount, currency, fmt.Sprintf("Order #%d revenue", req.OrderID),
-		)
+		); err != nil {
+			httpError(w, "failed to record payment ledger", http.StatusInternalServerError)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		httpError(w, "failed to commit payment", http.StatusInternalServerError)
+		return
 	}
 
-	tx.Commit()
-
 	// Publish event
-	publishEvent("payment."+status, map[string]interface{}{
+	publishEvent(r.Context(), "payment."+status, map[string]interface{}{
 		"payment_id":  paymentID,
 		"order_id":    req.OrderID,
 		"customer_id": req.CustomerID,
@@ -198,6 +235,10 @@ func handleCharge(w http.ResponseWriter, r *http.Request) {
 		"status":      status,
 	})
 
+	writeChargeResult(w, paymentID, req.OrderID, req.Amount, currency, status)
+}
+
+func writeChargeResult(w http.ResponseWriter, paymentID string, orderID int, amount float64, currency, status string) {
 	code := http.StatusCreated
 	if status == "failed" {
 		code = http.StatusPaymentRequired
@@ -207,8 +248,8 @@ func handleCharge(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"payment_id": paymentID,
-		"order_id":   req.OrderID,
-		"amount":     req.Amount,
+		"order_id":   orderID,
+		"amount":     amount,
 		"currency":   currency,
 		"status":     status,
 	})
@@ -221,6 +262,7 @@ func handleRefund(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		OrderID   int     `json:"order_id"`
 		PaymentID string  `json:"payment_id"`
 		Amount    float64 `json:"amount"`
 		Reason    string  `json:"reason"`
@@ -230,37 +272,61 @@ func handleRefund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get original payment
-	var originalAmount float64
-	var orderID int
-	var paymentStatus, customerID, currency string
-	err := db.QueryRow(
-		"SELECT amount, order_id, status, customer_id, currency FROM payments WHERE id = $1",
-		req.PaymentID,
-	).Scan(&originalAmount, &orderID, &paymentStatus, &customerID, &currency)
-	if err != nil {
-		httpError(w, "payment not found", http.StatusNotFound)
-		return
+	once := r.URL.Path == "/internal/refund-order-once"
+	if once {
+		if req.OrderID <= 0 {
+			httpError(w, "order_id required", http.StatusBadRequest)
+			return
+		}
+		req.PaymentID = fmt.Sprintf("order_charge_%d", req.OrderID)
 	}
 
-	if paymentStatus != "completed" {
-		httpError(w, "can only refund completed payments", http.StatusConflict)
-		return
-	}
-
-	refundAmount := req.Amount
-	if refundAmount <= 0 || refundAmount > originalAmount {
-		refundAmount = originalAmount
-	}
-
-	refundID := generatePaymentID()
-
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(r.Context(), nil)
 	if err != nil {
 		httpError(w, "transaction failed", http.StatusInternalServerError)
 		return
 	}
 	defer tx.Rollback()
+
+	var originalAmount float64
+	var orderID int
+	var paymentStatus, customerID, currency string
+	err = tx.QueryRow(
+		"SELECT amount, order_id, status, customer_id, currency FROM payments WHERE id = $1 FOR UPDATE",
+		req.PaymentID,
+	).Scan(&originalAmount, &orderID, &paymentStatus, &customerID, &currency)
+	if once && (err == sql.ErrNoRows || (err == nil && (paymentStatus == "failed" || paymentStatus == "refunded"))) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		if err == sql.ErrNoRows {
+			httpError(w, "payment not found", http.StatusNotFound)
+		} else {
+			httpError(w, "payment lookup failed", http.StatusInternalServerError)
+		}
+		return
+	}
+	if paymentStatus != "completed" && !(once && paymentStatus == "partially_refunded") {
+		httpError(w, "can only refund completed payments", http.StatusConflict)
+		return
+	}
+
+	refundAmount := req.Amount
+	if refundAmount <= 0 || refundAmount > originalAmount || once {
+		refundAmount = originalAmount
+	}
+	if once && paymentStatus == "partially_refunded" {
+		err = tx.QueryRow(
+			"SELECT $1::numeric - COALESCE(SUM(amount), 0) FROM payments WHERE method = 'refund' AND reference = $2",
+			originalAmount, req.PaymentID,
+		).Scan(&refundAmount)
+		if err != nil || refundAmount <= 0 {
+			httpError(w, "cannot determine remaining refund", http.StatusInternalServerError)
+			return
+		}
+	}
+	refundID := generatePaymentID()
 
 	_, err = tx.Exec(
 		`INSERT INTO payments (id, order_id, customer_id, amount, currency, status, method, reference)
@@ -272,17 +338,22 @@ func handleRefund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Reverse ledger entries
-	tx.Exec(
+	if _, err := tx.Exec(
 		`INSERT INTO ledger_entries (payment_id, entry_type, credit, currency, description)
 		 VALUES ($1, 'refund', $2, $3, $4)`,
 		refundID, refundAmount, currency, fmt.Sprintf("Refund for payment %s: %s", req.PaymentID, req.Reason),
-	)
+	); err != nil {
+		httpError(w, "refund ledger insert failed", http.StatusInternalServerError)
+		return
+	}
 
-	if refundAmount >= originalAmount {
-		tx.Exec("UPDATE payments SET status = 'refunded', updated_at = NOW() WHERE id = $1", req.PaymentID)
-	} else {
-		tx.Exec("UPDATE payments SET status = 'partially_refunded', updated_at = NOW() WHERE id = $1", req.PaymentID)
+	status := "partially_refunded"
+	if once || refundAmount >= originalAmount {
+		status = "refunded"
+	}
+	if _, err := tx.Exec("UPDATE payments SET status = $1, updated_at = NOW() WHERE id = $2", status, req.PaymentID); err != nil {
+		httpError(w, "payment status update failed", http.StatusInternalServerError)
+		return
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -290,7 +361,7 @@ func handleRefund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	publishEvent("payment.refunded", map[string]interface{}{
+	publishEvent(r.Context(), "payment.refunded", map[string]interface{}{
 		"refund_id":  refundID,
 		"payment_id": req.PaymentID,
 		"order_id":   orderID,
@@ -371,19 +442,41 @@ func generatePaymentID() string {
 	return fmt.Sprintf("pay_%d_%d", time.Now().UnixNano(), rand.Intn(10000))
 }
 
-func publishEvent(eventType string, payload map[string]interface{}) {
-	sqsQueue := os.Getenv("SQS_QUEUE_URL")
-	if sqsQueue == "" {
-		log.Printf("Event (no SQS): %s %v", eventType, payload)
+func publishEvent(ctx context.Context, eventType string, payload map[string]interface{}) {
+	if sqsClient == nil {
+		log.Printf("SQS publishing disabled: event=%s order_id=%v",
+			eventType, payload["order_id"])
 		return
 	}
+
 	event := map[string]interface{}{
 		"type":      eventType,
 		"payload":   payload,
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	}
-	data, _ := json.Marshal(event)
-	log.Printf("Event -> SQS: %s", string(data))
+
+	body, err := json.Marshal(event)
+	if err != nil {
+		log.Printf("Encode SQS event %s for order %v: %v",
+			eventType, payload["order_id"], err)
+		return
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	result, err := sqsClient.SendMessage(sendCtx, &sqs.SendMessageInput{
+		QueueUrl:    aws.String(queueURL),
+		MessageBody: aws.String(string(body)),
+	})
+	if err != nil {
+		log.Printf("Send SQS event %s for order %v: %v",
+			eventType, payload["order_id"], err)
+		return
+	}
+
+	log.Printf("Published SQS event: type=%s order_id=%v message_id=%s",
+		eventType, payload["order_id"], aws.ToString(result.MessageId))
 }
 
 func httpError(w http.ResponseWriter, msg string, code int) {

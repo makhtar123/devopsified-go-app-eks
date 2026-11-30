@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -39,6 +40,7 @@ func main() {
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/healthz", handleHealth)
 	mux.HandleFunc("/send", handleSend)
+	mux.HandleFunc("/internal/send-once", handleSend)
 	mux.HandleFunc("/history", handleHistory)
 	mux.HandleFunc("/templates", handleTemplates)
 
@@ -84,6 +86,8 @@ func migrate() {
 			sent_at TIMESTAMP,
 			created_at TIMESTAMP DEFAULT NOW()
 		)`,
+		`ALTER TABLE notifications ADD COLUMN IF NOT EXISTS workflow_key TEXT`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_workflow_key ON notifications(workflow_key)`,
 		`CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient)`,
 		`CREATE INDEX IF NOT EXISTS idx_notifications_status ON notifications(status)`,
 		`CREATE TABLE IF NOT EXISTS notification_templates (
@@ -142,6 +146,7 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		OrderID   int                    `json:"order_id"`
 		Recipient string                 `json:"recipient"`
 		Channel   string                 `json:"channel"`
 		Template  string                 `json:"template"`
@@ -180,12 +185,31 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 	status := "sent"
 	sentAt := time.Now()
 
+	var workflowKey *string
+	if r.URL.Path == "/internal/send-once" {
+		if req.OrderID <= 0 {
+			httpError(w, "order_id required", http.StatusBadRequest)
+			return
+		}
+		key := fmt.Sprintf("%d:%s", req.OrderID, req.Template)
+		workflowKey = &key
+	}
+
 	var notifID int
-	db.QueryRow(
-		`INSERT INTO notifications (recipient, channel, template, subject, body, metadata, status, sent_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-		req.Recipient, req.Channel, req.Template, subject, body, metadata, status, sentAt,
+	err = db.QueryRowContext(r.Context(),
+		`INSERT INTO notifications (recipient, channel, template, subject, body, metadata, status, sent_at, workflow_key)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		 ON CONFLICT (workflow_key) DO NOTHING RETURNING id`,
+		req.Recipient, req.Channel, req.Template, subject, body, metadata, status, sentAt, workflowKey,
 	).Scan(&notifID)
+	if err == sql.ErrNoRows && workflowKey != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		httpError(w, "failed to record notification", http.StatusInternalServerError)
+		return
+	}
 
 	log.Printf("Notification sent: [%s] %s -> %s (template: %s)", req.Channel, req.Template, req.Recipient, req.Template)
 

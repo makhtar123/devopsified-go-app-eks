@@ -23,11 +23,24 @@ services/worker/worker
 *.tfstate
 *.tfstate.backup
 *.tfvars
-.terraform.lock.hcl
+*.tfvars.json
+*.tfstate.*
+*.tfplan
+tfplan
+tfplan.*
+plan.out
+crash.log
+crash.*.log
+.terraform.tfstate.lock.info
 
 # Kubernetes
 kubeconfig
 *.kubeconfig
+.kube/
+
+# Local deployment scripts
+/scripts/bootstrap-cluster.sh
+/services/docker-tag-push.sh
 
 # IDE
 .vscode/
@@ -43,3 +56,7 @@ Thumbs.db
 .env
 .env.*
 *.pem
+*.key
+.aws/
+.docker/
+.ssh/

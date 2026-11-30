@@ -1,0 +1,53 @@
+{{- $service := .Values.services.apiGateway -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-gateway-service
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  selector:
+    app: api-gateway
+  ports:
+  - protocol: TCP
+    port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway-deployment
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app: api-gateway
+spec:
+  replicas: {{ $service.replicaCount }}
+  selector:
+    matchLabels:
+      app: api-gateway
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ list .Values.redisUrl .Values.secrets.apiGateway .Values.secrets.apiGatewayRevision | toJson | sha256sum | quote }}
+      labels:
+        app: api-gateway
+    spec:
+      containers:
+      - name: api-gateway
+        image: {{ printf "%s:%s" $service.image.repository $service.image.tag | quote }}
+{{- with $service.resources }}
+        resources:
+{{- toYaml . | nindent 10 }}
+{{- end }}
+        env:
+        - name: REDIS_URL
+          value: {{ .Values.redisUrl | quote }}
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.secrets.apiGateway | quote }}
+              key: JWT_SECRET
+        ports:
+        - containerPort: 8080
+          name: http
+{{- with .Values.httpProbes }}
+{{- toYaml . | nindent 8 }}
+{{- end }}

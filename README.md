@@ -4,6 +4,8 @@
 
 # EKS v2 - Order Fulfillment Platform
 
+> **Work in progress.** I’m using this repository to build and test an EKS deployment for the order fulfillment platform. The deployment setup is still evolving.
+
 A multi-service order platform on Amazon EKS. Nine services, one cluster, stateful workloads running on Kubernetes. The application code is provided. You build everything else.
 
 ---

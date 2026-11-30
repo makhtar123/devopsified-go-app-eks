@@ -1,0 +1,51 @@
+{{- $service := .Values.services.inventoryService -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-service
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  selector:
+    app: inventory-service
+  ports:
+  - protocol: TCP
+    port: 8082
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory-service-deployment
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app: inventory-service
+spec:
+  replicas: {{ $service.replicaCount }}
+  selector:
+    matchLabels:
+      app: inventory-service
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ list .Values.secrets.database .Values.secrets.databaseRevision | toJson | sha256sum | quote }}
+      labels:
+        app: inventory-service
+    spec:
+      containers:
+      - name: inventory-service
+        image: {{ printf "%s:%s" $service.image.repository $service.image.tag | quote }}
+{{- with $service.resources }}
+        resources:
+{{- toYaml . | nindent 10 }}
+{{- end }}
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.secrets.database | quote }}
+              key: DATABASE_URL
+        ports:
+        - containerPort: 8082
+          name: http
+{{- with .Values.httpProbes }}
+{{- toYaml . | nindent 8 }}
+{{- end }}

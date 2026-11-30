@@ -1,0 +1,43 @@
+{{- $service := .Values.services.worker -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-deployment
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  replicas: {{ $service.replicaCount }}
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ list .Values.sqs.configMapName .Values.sqs.configRevision | toJson | sha256sum | quote }}
+      labels:
+        app: worker
+    spec:
+      serviceAccountName: {{ .Values.sqs.consumerServiceAccountName | quote }}
+      containers:
+        - name: worker
+          image: {{ printf "%s:%s" $service.image.repository $service.image.tag | quote }}
+          ports:
+            - name: health
+              containerPort: 8090
+          env:
+            - name: AWS_REGION
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ .Values.sqs.configMapName | quote }}
+                  key: AWS_REGION
+            - name: SQS_QUEUE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ .Values.sqs.configMapName | quote }}
+                  key: SQS_QUEUE_URL
+{{- with $service.resources }}
+          resources:
+{{- toYaml . | nindent 12 }}
+{{- end }}
+{{- with $service.probes }}
+{{- toYaml . | nindent 10 }}
+{{- end }}

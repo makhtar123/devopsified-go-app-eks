@@ -9,6 +9,10 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 )
 
 // Event represents a message from SQS
@@ -33,8 +37,17 @@ func main() {
 		"order":        getEnv("ORDER_SERVICE_URL", "http://order-service:8081"),
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		log.Fatalf("Load SQS configuration: %v", err)
+	}
+	if cfg.Region == "" {
+		log.Fatal("AWS_REGION is required when SQS_QUEUE_URL is set")
+	}
+	queue := sqs.NewFromConfig(cfg)
 
 	// Health check endpoint
 	go func() {
@@ -49,141 +62,64 @@ func main() {
 		http.ListenAndServe(":"+port, mux)
 	}()
 
-	// Graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		log.Println("Shutting down worker...")
-		cancel()
-	}()
-
 	log.Println("Worker started, polling SQS for events...")
-	pollAndProcess(ctx, sqsQueue, services)
+	pollAndProcess(ctx, queue, sqsQueue, services)
 }
 
-func pollAndProcess(ctx context.Context, queueURL string, services map[string]string) {
+func pollAndProcess(ctx context.Context, queue *sqs.Client, queueURL string, services map[string]string) {
 	client := &http.Client{Timeout: 10 * time.Second}
 
-	for {
-		select {
-		case <-ctx.Done():
-			log.Println("Worker stopped")
-			return
-		default:
-			messages := receiveSQSMessages(ctx, queueURL)
-
-			for _, raw := range messages {
-				var event Event
-				if err := json.Unmarshal([]byte(raw), &event); err != nil {
-					log.Printf("Failed to parse event: %v", err)
-					continue
-				}
-
-				log.Printf("Processing event: %s", event.Type)
-
-				if err := handleEvent(client, services, event); err != nil {
-					log.Printf("Failed to handle event %s: %v", event.Type, err)
-					// In production: don't delete from SQS, let it retry or go to DLQ
-					continue
-				}
-
-				log.Printf("Successfully processed: %s", event.Type)
-				// Delete message from SQS after successful processing
+	for ctx.Err() == nil {
+		pollCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		result, err := queue.ReceiveMessage(pollCtx, &sqs.ReceiveMessageInput{
+			QueueUrl:            aws.String(queueURL),
+			WaitTimeSeconds:     20,
+			MaxNumberOfMessages: 1,
+			VisibilityTimeout:   90,
+		})
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				break
 			}
-
-			if len(messages) == 0 {
-				time.Sleep(5 * time.Second)
+			log.Printf("Receive SQS message: %v", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
 			}
-		}
-	}
-}
-
-func handleEvent(client *http.Client, services map[string]string, event Event) error {
-	switch event.Type {
-
-	case "order.created":
-		// 1. Reserve inventory
-		log.Printf("  -> Reserving inventory for order")
-		// POST to inventory-service/reserve with order items
-		// If reservation fails, update order status to "cancelled"
-
-		// 2. Process payment
-		log.Printf("  -> Processing payment")
-		// POST to payment-service/charge
-		// If payment fails, release inventory reservation
-
-		// 3. Send confirmation notification
-		log.Printf("  -> Sending order confirmation")
-		// POST to notification-service/send with order_confirmed template
-
-		// 4. Update order to confirmed
-		log.Printf("  -> Confirming order")
-		// PUT to order-service/status with new_status: "confirmed"
-
-	case "order.status_changed":
-		newStatus, _ := event.Payload["new_status"].(string)
-
-		switch newStatus {
-		case "processing":
-			// Create shipment
-			log.Printf("  -> Creating shipment for order")
-			// POST to shipping-service/shipments
-
-		case "shipped":
-			// Notify customer
-			log.Printf("  -> Sending shipping notification")
-			// POST to notification-service/send with order_shipped template
-
-		case "delivered":
-			log.Printf("  -> Sending delivery notification")
-			// POST to notification-service/send with order_delivered template
-
-		case "cancelled":
-			// Release inventory
-			log.Printf("  -> Releasing inventory reservation")
-			// POST to inventory-service/release
-
-			// Process refund if payment was made
-			log.Printf("  -> Processing refund")
-			// POST to payment-service/refund
+			continue
 		}
 
-	case "payment.completed":
-		log.Printf("  -> Payment successful, confirming order")
-		// Update order status to confirmed
+		for _, msg := range result.Messages {
+			id := aws.ToString(msg.MessageId)
+			var event Event
+			if err := json.Unmarshal([]byte(aws.ToString(msg.Body)), &event); err != nil {
+				log.Printf("Decode SQS message %s: %v", id, err)
+				continue
+			}
 
-	case "payment.failed":
-		log.Printf("  -> Payment failed, cancelling order")
-		// Release inventory reservation
-		// Update order status to cancelled
-		// Send payment failed notification
+			processCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
+			err := handleEvent(processCtx, client, services, event)
+			cancel()
+			if err != nil {
+				log.Printf("Handle SQS message %s (%s): %v", id, event.Type, err)
+				continue
+			}
 
-	case "shipment.created":
-		log.Printf("  -> Shipment created, updating order to processing")
-		// Update order status
-
-	case "shipment.delivered":
-		log.Printf("  -> Shipment delivered, updating order")
-		// Update order status to delivered
-		// Send delivery notification
-
-	default:
-		log.Printf("  -> Unknown event type: %s (skipping)", event.Type)
+			deleteCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, err = queue.DeleteMessage(deleteCtx, &sqs.DeleteMessageInput{
+				QueueUrl:      aws.String(queueURL),
+				ReceiptHandle: msg.ReceiptHandle,
+			})
+			cancel()
+			if err != nil {
+				log.Printf("Delete SQS message %s: %v", id, err)
+				continue
+			}
+			log.Printf("Processed SQS message %s (%s), order_id=%v", id, event.Type, event.Payload["order_id"])
+		}
 	}
-
-	_ = client
-	_ = services
-	return nil
-}
-
-func receiveSQSMessages(ctx context.Context, queueURL string) []string {
-	// Students implement with AWS SDK SQS ReceiveMessage
-	// Use long polling: WaitTimeSeconds = 20
-	// MaxNumberOfMessages = 10
-	// Honour ctx during the long-poll so SIGTERM unblocks cleanly
-	_ = ctx
-	return nil
+	log.Println("Worker stopped")
 }
 
 func getEnv(key, fallback string) string {
