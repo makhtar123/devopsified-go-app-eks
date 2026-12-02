@@ -2,7 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: redis
-  namespace: default
+  namespace: {{ .Release.Namespace | quote }}
   labels:
     app: redis
 spec:
@@ -18,11 +18,11 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: redis
-  namespace: default
+  namespace: {{ .Release.Namespace | quote }}
 spec:
   serviceName: redis
   replicas: 1
-  minReadySeconds: 10
+  minReadySeconds: {{ .Values.lifecycle.minReadySeconds }}
   selector:
     matchLabels:
       app: redis
@@ -31,56 +31,40 @@ spec:
       labels:
         app: redis
     spec:
-      terminationGracePeriodSeconds: 60
+      terminationGracePeriodSeconds: {{ .Values.lifecycle.terminationGracePeriodSeconds }}
       containers:
         - name: redis
-          image: redis:7-alpine
+          image: {{ printf "%s:%s" .Values.redis.image.repository .Values.redis.image.tag | quote }}
           args:
             - redis-server
             - --appendonly
-            - "yes"
+            - {{ ternary "yes" "no" .Values.redis.appendOnly | quote }}
             - --appendfsync
-            - everysec
+            - {{ .Values.redis.appendFsync | quote }}
             - --dir
-            - /data
+            - {{ .Values.redis.persistence.mountPath | quote }}
             - --maxmemory
-            - 128mb
+            - {{ .Values.redis.maxMemory | quote }}
           ports:
             - name: redis
               containerPort: 6379
           volumeMounts:
             - name: redis-data
-              mountPath: /data
+              mountPath: {{ .Values.redis.persistence.mountPath | quote }}
           resources:
-            requests:
-              cpu: "100m"
-              memory: "128Mi"
-            limits:
-              memory: "512Mi"
-          startupProbe:
+{{- toYaml .Values.redis.resources | nindent 12 }}
+{{- range $name, $timing := .Values.probes }}
+          {{ $name }}:
             exec:
               command: ['sh', '-c', 'test "$(redis-cli -h 127.0.0.1 -p 6379 ping)" = PONG']
-            periodSeconds: 5
-            timeoutSeconds: 3
-            failureThreshold: 60
-          readinessProbe:
-            exec:
-              command: ['sh', '-c', 'test "$(redis-cli -h 127.0.0.1 -p 6379 ping)" = PONG']
-            periodSeconds: 5
-            timeoutSeconds: 3
-            failureThreshold: 3
-          livenessProbe:
-            exec:
-              command: ['sh', '-c', 'test "$(redis-cli -h 127.0.0.1 -p 6379 ping)" = PONG']
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 6
+{{- toYaml $timing | nindent 12 }}
+{{- end }}
   volumeClaimTemplates:
     - metadata:
         name: redis-data
       spec:
         accessModes: ["ReadWriteOnce"]
-        storageClassName: gp3
+        storageClassName: {{ .Values.redis.persistence.storageClassName | quote }}
         resources:
           requests:
-            storage: 10Gi
+            storage: {{ .Values.redis.persistence.size | quote }}

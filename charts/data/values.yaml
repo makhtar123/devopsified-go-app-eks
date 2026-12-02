@@ -1,0 +1,54 @@
+# Both StatefulSets provide one standalone instance.
+lifecycle:
+  minReadySeconds: 10
+  terminationGracePeriodSeconds: 60
+
+# Shared probe timings. Each database uses its own health command.
+probes:
+  startupProbe:
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 60
+  readinessProbe:
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  livenessProbe:
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 6
+
+postgres:
+  image:
+    repository: postgres
+    tag: "19.0"
+  existingSecret: postgres-secrets
+  pgdata: /var/lib/postgresql/19/docker
+  persistence:
+    storageClassName: gp3
+    size: 20Gi
+    mountPath: /var/lib/postgresql
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+redis:
+  image:
+    repository: redis
+    tag: 7-alpine
+  appendOnly: true
+  appendFsync: everysec
+  maxMemory: 128mb
+  persistence:
+    storageClassName: gp3
+    size: 10Gi
+    mountPath: /data
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi

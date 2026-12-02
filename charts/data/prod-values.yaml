@@ -1,0 +1,22 @@
+# Starting sizes for a new deployment. Resize existing claims separately.
+postgres:
+  persistence:
+    size: 50Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 2Gi
+
+redis:
+  persistence:
+    size: 20Gi
+  # Leave headroom under the container limit for Redis overhead and AOF rewrites.
+  maxMemory: 384mb
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
