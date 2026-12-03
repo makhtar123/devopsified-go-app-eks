@@ -26,28 +26,11 @@ spec:
         serviceAccount:
           create: true
           name: aws-load-balancer-controller
+        enableCertManager: true
 
   destination:
     server: https://kubernetes.default.svc
     namespace: kube-system
-
-  # The chart generates webhook certificates when it renders without cluster access.
-  ignoreDifferences:
-    - kind: Secret
-      name: aws-load-balancer-tls
-      namespace: kube-system
-      jsonPointers:
-        - /data
-    - group: admissionregistration.k8s.io
-      kind: MutatingWebhookConfiguration
-      name: aws-load-balancer-webhook
-      jqPathExpressions:
-        - '.webhooks[]?.clientConfig.caBundle'
-    - group: admissionregistration.k8s.io
-      kind: ValidatingWebhookConfiguration
-      name: aws-load-balancer-webhook
-      jqPathExpressions:
-        - '.webhooks[]?.clientConfig.caBundle'
 
   syncPolicy:
     automated:
@@ -55,4 +38,3 @@ spec:
       selfHeal: true
     syncOptions:
       - ServerSideApply=true
-      - RespectIgnoreDifferences=true
