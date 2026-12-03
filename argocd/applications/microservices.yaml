@@ -3,6 +3,9 @@ kind: Application
 metadata:
   name: microservices
   namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+
 spec:
   project: default
 
@@ -18,3 +21,8 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: default
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

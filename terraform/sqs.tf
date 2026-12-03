@@ -77,3 +77,10 @@ module "sqs_consumer_pod_identity" {
   }
   tags = local.tags
 }
+
+resource "aws_ssm_parameter" "sqs_queue_url" {
+  name  = "/microservices/sqs/queue-url"
+  type  = "String"
+  value = module.sqs.queue_url
+  tags = local.tags
+}

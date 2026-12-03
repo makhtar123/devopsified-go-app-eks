@@ -164,6 +164,15 @@ resource "aws_iam_policy" "external_secrets" {
         Resource = [
           "arn:aws:secretsmanager:${local.region}:${data.aws_caller_identity.current.account_id}:secret:microservices/*"
         ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ssm:GetParameter"
+        ]
+        Resource = [
+          aws_ssm_parameter.sqs_queue_url.arn
+        ]
       }
     ]
   })
