@@ -196,29 +196,46 @@ jobs:
           CHANGED_SERVICES: ${{ steps.changed.outputs.services }}
         run: |
           set -euo pipefail
+
           REGISTRY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           images='{}'
 
           while IFS= read -r service; do
             repository="$REGISTRY/$COMPOSE_PROJECT_NAME-$service"
-            docker tag "$COMPOSE_PROJECT_NAME-$service:latest" "$repository:$IMAGE_TAG"
-            docker push "$repository:$IMAGE_TAG"
-            images=$(jq -c --arg service "$service" --arg repository "$repository" \
+            image="$repository:$IMAGE_TAG"
+
+            docker tag "$COMPOSE_PROJECT_NAME-$service:latest" "$image"
+
+            published=false
+
+            for attempt in 1 2 3; do
+              echo "Publishing $image (attempt $attempt/3)"
+
+              if docker push "$image" &&
+                docker manifest inspect "$image" >/dev/null; then
+                published=true
+                break
+              fi
+
+              if [[ "$attempt" -lt 3 ]]; then
+                echo "Publication failed. Retrying in 10 seconds..."
+                sleep 10
+              fi
+            done
+
+            if [[ "$published" != true ]]; then
+              echo "::error::Failed to publish and verify $image"
+              exit 1
+            fi
+
+            images=$(jq -c \
+              --arg service "$service" \
+              --arg repository "$repository" \
               '.[$service] = $repository' <<< "$images")
+
           done < <(jq -r '.[]' <<< "$CHANGED_SERVICES")
 
           printf 'images=%s\n' "$images" >> "$GITHUB_OUTPUT"
-
-      - name: Print container logs on failure
-        if: failure()
-        run: |
-          docker compose ps -a
-          docker compose logs --no-color
-
-      - name: Clean up testing environment
-        if: always()
-        run: docker compose down -v --remove-orphans
-
   update-helm-images:
     needs: build-and-test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-and-test.outputs.published-images != ''
