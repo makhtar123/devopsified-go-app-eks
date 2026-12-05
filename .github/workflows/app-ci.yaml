@@ -1,0 +1,273 @@
+name: app ci
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'services/**'
+      - 'docker-compose.yml'
+      - 'scripts/changed-images.sh'
+      - 'scripts/localstack-init.sh'
+      - 'tests/e2e/**'
+      - '.github/workflows/app-ci.yaml'
+  
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'services/**'
+      - 'docker-compose.yml'
+      - 'scripts/changed-images.sh'
+      - 'scripts/localstack-init.sh'
+      - 'tests/e2e/**'
+      - '.github/workflows/app-ci.yaml'
+
+concurrency:
+  group: app-ci-${{ github.ref }}
+  queue: max
+
+jobs:
+  go-tests:
+    runs-on: ubuntu-latest
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - api-gateway
+          - dashboard-api
+          - inventory-service
+          - notification-service
+          - order-service
+          - payment-service
+          - scheduler
+          - shipping-service
+          - worker
+      
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      
+      - name: Set up Go 1.26
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          cache-dependency-path: services/${{ matrix.service }}/go.sum
+            
+      - name: Verify build
+        run: go build ./...
+
+      - name: Run Go tests
+        run: go test -v ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          working-directory: services/${{ matrix.service }}
+
+
+  build-and-test:
+    needs: go-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    permissions:
+      contents: read
+      packages: write
+
+    outputs:
+      published-images: ${{ steps.publish.outputs.images }}
+
+    env:
+      COMPOSE_PROJECT_NAME: eks-v2
+      IMAGE_TAG: ${{ github.sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Build container images
+        run: docker compose build
+
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@e07451d2e059ed86c2870430ea286b3a9e0bf241
+        with:
+          version: v0.77.0
+
+      - name: Scan container images
+        run: |
+          set -euo pipefail
+
+          SERVICES=$(docker compose config --format json |
+            jq -r '.services | to_entries[] | select(.value.build != null) | .key')
+
+          failed_images=()
+
+          for service in $SERVICES; do
+            image="${COMPOSE_PROJECT_NAME}-${service}:latest"
+
+            echo "Scanning $image"
+
+            if ! trivy image \
+              --image-src docker \
+              --scanners vuln \
+              --severity HIGH,CRITICAL \
+              --ignore-unfixed \
+              --exit-code 1 \
+              --no-progress \
+              "$image"; then
+
+              failed_images+=("$image")
+            fi
+          done
+
+          if (( ${#failed_images[@]} > 0 )); then
+            echo "The following images failed vulnerability scanning:"
+            printf ' - %s\n' "${failed_images[@]}"
+            exit 1
+          fi
+
+          echo "All container images passed vulnerability scanning."
+
+      - name: Start testing environment
+        run: |
+          docker compose up -d \
+            --no-build \
+            --wait \
+            --wait-timeout 120
+
+      - name: Run end-to-end tests
+        env:
+          BASE_URL: http://localhost:8080
+        run: bash tests/e2e/run.sh
+
+      - name: Find changed images
+        id: changed
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+
+          # Include changes from any earlier push that failed before updating Helm.
+          released_sha=$(git log -1 --first-parent --extended-regexp \
+            --grep='^Image-Source: [0-9a-f]{40}$' \
+            --format='%(trailers:key=Image-Source,valueonly)' origin/main \
+            -- charts/microservices/values.yaml)
+
+          if [[ -n "$released_sha" ]] && git merge-base --is-ancestor "$IMAGE_TAG" "$released_sha"; then
+            echo 'This commit is already covered by a release.'
+            echo 'services=[]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ -z "$released_sha" ]]; then
+            echo 'No previous release found. Publishing all application images.'
+            services=$(docker compose config --format json |
+              jq -c '[.services | to_entries[] | select(.value.build != null) | .key]')
+          else
+            services=$(bash scripts/changed-images.sh "$released_sha" "$IMAGE_TAG")
+            services=$(jq -Rsc 'split("\n") | map(select(length > 0))' <<< "$services")
+          fi
+
+          printf 'Affected services: %s\n' "$services"
+          printf 'services=%s\n' "$services" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        if: steps.changed.outcome == 'success' && steps.changed.outputs.services != '[]'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io \
+            --username "$GITHUB_ACTOR" \
+            --password-stdin
+
+      - name: Tag and push images
+        id: publish
+        if: steps.changed.outcome == 'success' && steps.changed.outputs.services != '[]'
+        env:
+          CHANGED_SERVICES: ${{ steps.changed.outputs.services }}
+        run: |
+          set -euo pipefail
+          REGISTRY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          images='{}'
+
+          while IFS= read -r service; do
+            repository="$REGISTRY/$COMPOSE_PROJECT_NAME-$service"
+            docker tag "$COMPOSE_PROJECT_NAME-$service:latest" "$repository:$IMAGE_TAG"
+            docker push "$repository:$IMAGE_TAG"
+            images=$(jq -c --arg service "$service" --arg repository "$repository" \
+              '.[$service] = $repository' <<< "$images")
+          done < <(jq -r '.[]' <<< "$CHANGED_SERVICES")
+
+          printf 'images=%s\n' "$images" >> "$GITHUB_OUTPUT"
+
+      - name: Print container logs on failure
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color
+
+      - name: Clean up testing environment
+        if: always()
+        run: docker compose down -v --remove-orphans
+
+  update-helm-images:
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-and-test.outputs.published-images != ''
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Update image repositories and tags
+        env:
+          PUBLISHED_IMAGES: ${{ needs.build-and-test.outputs.published-images }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          chart=charts/microservices
+          values="$chart/values.yaml"
+
+          git merge-base --is-ancestor "$IMAGE_TAG" HEAD
+          while IFS=$'\t' read -r service repository; do
+            # Compose uses kebab-case names. The chart uses camelCase keys.
+            IFS=- read -ra parts <<< "$service"
+            key=${parts[0]}
+            for part in "${parts[@]:1}"; do
+              key+="${part^}"
+            done
+
+            SERVICE_KEY="$key" yq -e '.services[strenv(SERVICE_KEY)].image != null' "$values" >/dev/null
+            SERVICE_KEY="$key" IMAGE_REPOSITORY="$repository" yq -i '
+              .services[strenv(SERVICE_KEY)].image.repository = strenv(IMAGE_REPOSITORY) |
+              .services[strenv(SERVICE_KEY)].image.tag = strenv(IMAGE_TAG)
+            ' "$values"
+          done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<< "$PUBLISHED_IMAGES")
+
+          if git diff --quiet -- "$values"; then
+            echo 'Helm already references the published images.'
+            exit 0
+          fi
+
+          helm lint "$chart" -f "$chart/dev-values.yaml"
+          helm lint "$chart" -f "$chart/prod-values.yaml"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- "$values"
+          git commit -m "Update Helm images for ${IMAGE_TAG:0:12}" -m "Image-Source: $IMAGE_TAG"
+          git push origin HEAD:main

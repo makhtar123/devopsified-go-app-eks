@@ -278,7 +278,7 @@ func (f fulfillment) call(ctx context.Context, service, method, path string, inp
 	if err != nil {
 		return 0, fmt.Errorf("call %s %s: %w", service, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if output != nil && (resp.StatusCode < 300 || resp.StatusCode == http.StatusPaymentRequired) {
 		if err := json.NewDecoder(resp.Body).Decode(output); err != nil {
 			return resp.StatusCode, fmt.Errorf("decode %s %s response: %w", service, path, err)

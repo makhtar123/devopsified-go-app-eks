@@ -53,7 +53,7 @@ func TestCreateOrderPublishesEvent(t *testing.T) {
 	sqsClient = sqs.New(sqs.Options{
 		Region: "us-east-2", Credentials: aws.AnonymousCredentials{}, Retryer: aws.NopRetryer{},
 		HTTPClient: sqsHTTPClient(func(r *http.Request) (*http.Response, error) {
-			defer r.Body.Close()
+			defer func() { _ = r.Body.Close() }()
 			sent++
 			var request struct{ QueueUrl, MessageBody string }
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {

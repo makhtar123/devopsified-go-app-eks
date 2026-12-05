@@ -70,7 +70,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	db.SetMaxOpenConns(25)
 	db.SetMaxIdleConns(5)
@@ -166,7 +166,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "order-service"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "order-service"})
 }
 
 func handleOrders(w http.ResponseWriter, r *http.Request) {
@@ -232,11 +232,13 @@ func createOrder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Record event
-	db.Exec(
+	if _, err := db.Exec(
 		`INSERT INTO order_events (order_id, event_type, new_status)
 		 VALUES ($1, 'order_created', 'pending')`,
 		orderID,
-	)
+	); err != nil {
+		log.Printf("Record creation event for order %d: %v", orderID, err)
+	}
 
 	// Publish to SQS for downstream services (inventory reservation, etc.)
 	publishEvent(r.Context(), "order.created", map[string]interface{}{
@@ -249,7 +251,7 @@ func createOrder(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"id":     orderID,
 		"status": "pending",
 		"total":  total,
@@ -272,7 +274,6 @@ func listOrders(w http.ResponseWriter, r *http.Request) {
 	if status != "" {
 		query += fmt.Sprintf(" AND status = $%d", argN)
 		args = append(args, status)
-		argN++
 	}
 	query += " ORDER BY created_at DESC LIMIT 100"
 
@@ -281,7 +282,7 @@ func listOrders(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "query failed", http.StatusInternalServerError)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	orders := []Order{}
 	for rows.Next() {
@@ -298,7 +299,7 @@ func listOrders(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(orders)
+	_ = json.NewEncoder(w).Encode(orders)
 }
 
 func getOrder(w http.ResponseWriter, r *http.Request, id string) {
@@ -314,7 +315,7 @@ func getOrder(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(o)
+	_ = json.NewEncoder(w).Encode(o)
 }
 
 func handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
@@ -370,7 +371,7 @@ func handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "order transaction failed", http.StatusInternalServerError)
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	result, err := tx.ExecContext(r.Context(),
 		"UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 AND status = $3",
@@ -415,7 +416,7 @@ func handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	})
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"order_id":   req.OrderID,
 		"old_status": currentStatus,
 		"new_status": req.NewStatus,
@@ -462,7 +463,7 @@ func publishEvent(ctx context.Context, eventType string, payload map[string]inte
 func httpError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func getEnv(key, fallback string) string {

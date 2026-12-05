@@ -79,3 +79,22 @@ func TestDetectAbandonedOrdersReportsLookupFailure(t *testing.T) {
 		t.Fatalf("expected a lookup failure without cancellations, got %q", logs.String())
 	}
 }
+
+func TestDetectAbandonedOrdersReportsUpdateFailure(t *testing.T) {
+	mock := mockDatabase(t)
+	mock.ExpectQuery("SELECT id, customer_id FROM orders").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "customer_id"}).AddRow(42, "first@example.test"))
+	mock.ExpectExec("UPDATE orders SET status = 'cancelled'").WithArgs(42).
+		WillReturnError(errors.New("database unavailable"))
+
+	var logs bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(old) })
+
+	detectAbandonedOrders()
+	if !strings.Contains(logs.String(), "Cancel abandoned order #42: database unavailable") ||
+		strings.Contains(logs.String(), "Cancelled") {
+		t.Fatalf("expected an update failure without a successful cancellation, got %q", logs.String())
+	}
+}

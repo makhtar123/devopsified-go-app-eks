@@ -55,11 +55,13 @@ func main() {
 		mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "worker"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "worker"})
 		})
 		port := getEnv("HEALTH_PORT", "8090")
 		log.Printf("Worker health check on :%s", port)
-		http.ListenAndServe(":"+port, mux)
+		if err := http.ListenAndServe(":"+port, mux); err != nil {
+			log.Printf("Worker health server: %v", err)
+		}
 	}()
 
 	log.Println("Worker started, polling SQS for events...")

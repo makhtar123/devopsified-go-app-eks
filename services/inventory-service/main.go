@@ -51,7 +51,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	db.SetMaxOpenConns(25)
 	db.SetMaxIdleConns(5)
@@ -143,7 +143,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "inventory-service"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "inventory-service"})
 }
 
 func handleProducts(w http.ResponseWriter, r *http.Request) {
@@ -156,18 +156,21 @@ func handleProducts(w http.ResponseWriter, r *http.Request) {
 			httpError(w, "query failed", http.StatusInternalServerError)
 			return
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		products := []Product{}
 		for rows.Next() {
 			var p Product
-			rows.Scan(&p.ID, &p.Name, &p.SKU, &p.Price, &p.Stock, &p.Reserved, &p.CreatedAt, &p.UpdatedAt)
+			if err := rows.Scan(&p.ID, &p.Name, &p.SKU, &p.Price, &p.Stock, &p.Reserved, &p.CreatedAt, &p.UpdatedAt); err != nil {
+				httpError(w, "query failed", http.StatusInternalServerError)
+				return
+			}
 			p.Available = p.Stock - p.Reserved
 			products = append(products, p)
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(products)
+		_ = json.NewEncoder(w).Encode(products)
 
 	case http.MethodPost:
 		var p struct {
@@ -193,7 +196,7 @@ func handleProducts(w http.ResponseWriter, r *http.Request) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		json.NewEncoder(w).Encode(map[string]string{"id": p.ID, "status": "created"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": p.ID, "status": "created"})
 
 	default:
 		httpError(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -219,7 +222,7 @@ func handleProduct(w http.ResponseWriter, r *http.Request) {
 	p.Available = p.Stock - p.Reserved
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(p)
+	_ = json.NewEncoder(w).Encode(p)
 }
 
 func handleReserve(w http.ResponseWriter, r *http.Request) {
@@ -259,7 +262,7 @@ func handleReserve(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "transaction failed", http.StatusInternalServerError)
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	expiresAt := time.Now().Add(15 * time.Minute)
 	code := http.StatusCreated
@@ -340,7 +343,7 @@ func handleReserve(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"order_id":   req.OrderID,
 		"status":     "reserved",
 		"expires_at": expiresAt.Format(time.RFC3339),
@@ -366,7 +369,7 @@ func handleRelease(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "transaction failed", http.StatusInternalServerError)
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	status := "released"
 	committing := r.URL.Path == "/internal/commit-reservation"
@@ -421,7 +424,7 @@ func handleRelease(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"order_id": req.OrderID,
 		"released": count,
 	})
@@ -437,7 +440,7 @@ func handleLowStock(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "query failed", http.StatusInternalServerError)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type LowStockItem struct {
 		ID        string `json:"id"`
@@ -451,19 +454,22 @@ func handleLowStock(w http.ResponseWriter, r *http.Request) {
 	items := []LowStockItem{}
 	for rows.Next() {
 		var i LowStockItem
-		rows.Scan(&i.ID, &i.Name, &i.SKU, &i.Stock, &i.Reserved)
+		if err := rows.Scan(&i.ID, &i.Name, &i.SKU, &i.Stock, &i.Reserved); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
+		}
 		i.Available = i.Stock - i.Reserved
 		items = append(items, i)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(items)
+	_ = json.NewEncoder(w).Encode(items)
 }
 
 func httpError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func getEnv(key, fallback string) string {

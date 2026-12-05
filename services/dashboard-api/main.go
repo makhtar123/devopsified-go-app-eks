@@ -32,7 +32,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(3)
@@ -88,7 +88,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "dashboard-api"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "dashboard-api"})
 }
 
 func handleSummary(w http.ResponseWriter, r *http.Request) {
@@ -98,47 +98,79 @@ func handleSummary(w http.ResponseWriter, r *http.Request) {
 
 	// Order counts
 	var totalOrders, ordersToday int
-	db.QueryRow("SELECT COUNT(*) FROM orders").Scan(&totalOrders)
-	db.QueryRow("SELECT COUNT(*) FROM orders WHERE created_at >= $1", today).Scan(&ordersToday)
+	if err := db.QueryRow("SELECT COUNT(*) FROM orders").Scan(&totalOrders); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM orders WHERE created_at >= $1", today).Scan(&ordersToday); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 
 	// Orders by status
 	statusCounts := map[string]int{}
 	rows, err := db.Query("SELECT status, COUNT(*) FROM orders GROUP BY status")
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var status string
-			var count int
-			rows.Scan(&status, &count)
-			statusCounts[status] = count
+	if err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
 		}
+		statusCounts[status] = count
 	}
 
 	// Revenue (charges minus refunds)
 	var totalCharges, totalRefunds, todayCharges, todayRefunds float64
-	db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status IN ('completed','partially_refunded','refunded') AND (method IS NULL OR method != 'refund')").Scan(&totalCharges)
-	db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status = 'completed' AND method = 'refund'").Scan(&totalRefunds)
-	db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status IN ('completed','partially_refunded','refunded') AND (method IS NULL OR method != 'refund') AND created_at >= $1", today).Scan(&todayCharges)
-	db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status = 'completed' AND method = 'refund' AND created_at >= $1", today).Scan(&todayRefunds)
+	if err := db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status IN ('completed','partially_refunded','refunded') AND (method IS NULL OR method != 'refund')").Scan(&totalCharges); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	if err := db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status = 'completed' AND method = 'refund'").Scan(&totalRefunds); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	if err := db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status IN ('completed','partially_refunded','refunded') AND (method IS NULL OR method != 'refund') AND created_at >= $1", today).Scan(&todayCharges); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	if err := db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status = 'completed' AND method = 'refund' AND created_at >= $1", today).Scan(&todayRefunds); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 	totalRevenue := totalCharges - totalRefunds
 	revenueToday := todayCharges - todayRefunds
 
 	// Product count
 	var totalProducts int
-	db.QueryRow("SELECT COUNT(*) FROM products").Scan(&totalProducts)
+	if err := db.QueryRow("SELECT COUNT(*) FROM products").Scan(&totalProducts); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 
 	// Low stock count
 	var lowStockCount int
-	db.QueryRow("SELECT COUNT(*) FROM products WHERE (stock - reserved) < 10").Scan(&lowStockCount)
+	if err := db.QueryRow("SELECT COUNT(*) FROM products WHERE (stock - reserved) < 10").Scan(&lowStockCount); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 
 	// Active shipments
 	var activeShipments int
-	db.QueryRow("SELECT COUNT(*) FROM shipments WHERE status NOT IN ('delivered', 'cancelled')").Scan(&activeShipments)
+	if err := db.QueryRow("SELECT COUNT(*) FROM shipments WHERE status NOT IN ('delivered', 'cancelled')").Scan(&activeShipments); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 
 	summary["orders"] = map[string]interface{}{
-		"total":      totalOrders,
-		"today":      ordersToday,
-		"by_status":  statusCounts,
+		"total":     totalOrders,
+		"today":     ordersToday,
+		"by_status": statusCounts,
 	}
 	summary["revenue"] = map[string]interface{}{
 		"total":    totalRevenue,
@@ -154,7 +186,7 @@ func handleSummary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(summary)
+	_ = json.NewEncoder(w).Encode(summary)
 }
 
 func handleOrderStats(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +202,7 @@ func handleOrderStats(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "query failed", http.StatusInternalServerError)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type DayStat struct {
 		Date    string  `json:"date"`
@@ -181,25 +213,34 @@ func handleOrderStats(w http.ResponseWriter, r *http.Request) {
 	stats := []DayStat{}
 	for rows.Next() {
 		var s DayStat
-		rows.Scan(&s.Date, &s.Orders, &s.Revenue)
+		if err := rows.Scan(&s.Date, &s.Orders, &s.Revenue); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
+		}
 		stats = append(stats, s)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(stats)
+	_ = json.NewEncoder(w).Encode(stats)
 }
 
 func handleRevenue(w http.ResponseWriter, r *http.Request) {
 	// Revenue breakdown
 	var total, refunded, net float64
 
-	db.QueryRow(
+	if err := db.QueryRow(
 		"SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status IN ('completed', 'partially_refunded', 'refunded') AND (method IS NULL OR method != 'refund')",
-	).Scan(&total)
+	).Scan(&total); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 
-	db.QueryRow(
+	if err := db.QueryRow(
 		"SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status = 'completed' AND method = 'refund'",
-	).Scan(&refunded)
+	).Scan(&refunded); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 
 	net = total - refunded
 
@@ -219,17 +260,22 @@ func handleRevenue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	daily := []DayRevenue{}
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var d DayRevenue
-			rows.Scan(&d.Date, &d.Revenue)
-			daily = append(daily, d)
+	if err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var d DayRevenue
+		if err := rows.Scan(&d.Date, &d.Revenue); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
 		}
+		daily = append(daily, d)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"total":    total,
 		"refunded": refunded,
 		"net":      net,
@@ -249,7 +295,7 @@ func handleInventoryAlerts(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "query failed", http.StatusInternalServerError)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type Alert struct {
 		ID        string `json:"id"`
@@ -263,50 +309,66 @@ func handleInventoryAlerts(w http.ResponseWriter, r *http.Request) {
 	alerts := []Alert{}
 	for rows.Next() {
 		var a Alert
-		rows.Scan(&a.ID, &a.Name, &a.SKU, &a.Stock, &a.Reserved, &a.Available)
+		if err := rows.Scan(&a.ID, &a.Name, &a.SKU, &a.Stock, &a.Reserved, &a.Available); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
+		}
 		alerts = append(alerts, a)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(alerts)
+	_ = json.NewEncoder(w).Encode(alerts)
 }
 
 func handleShippingOverview(w http.ResponseWriter, r *http.Request) {
 	// Shipments by status
 	statusCounts := map[string]int{}
 	rows, err := db.Query("SELECT status, COUNT(*) FROM shipments GROUP BY status")
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var status string
-			var count int
-			rows.Scan(&status, &count)
-			statusCounts[status] = count
+	if err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
 		}
+		statusCounts[status] = count
 	}
 
 	// Carrier breakdown
 	carrierCounts := map[string]int{}
 	rows2, err := db.Query("SELECT carrier, COUNT(*) FROM shipments GROUP BY carrier")
-	if err == nil {
-		defer rows2.Close()
-		for rows2.Next() {
-			var carrier string
-			var count int
-			rows2.Scan(&carrier, &count)
-			carrierCounts[carrier] = count
+	if err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = rows2.Close() }()
+	for rows2.Next() {
+		var carrier string
+		var count int
+		if err := rows2.Scan(&carrier, &count); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
 		}
+		carrierCounts[carrier] = count
 	}
 
 	// Average delivery time
 	var avgDeliveryHours float64
-	db.QueryRow(
+	if err := db.QueryRow(
 		`SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (delivered_at - shipped_at)) / 3600), 0)
 		 FROM shipments WHERE delivered_at IS NOT NULL AND shipped_at IS NOT NULL`,
-	).Scan(&avgDeliveryHours)
+	).Scan(&avgDeliveryHours); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"by_status":          statusCounts,
 		"by_carrier":         carrierCounts,
 		"avg_delivery_hours": avgDeliveryHours,
@@ -316,7 +378,7 @@ func handleShippingOverview(w http.ResponseWriter, r *http.Request) {
 func httpError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func getEnv(key, fallback string) string {

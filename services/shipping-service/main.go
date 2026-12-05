@@ -38,7 +38,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	db.SetMaxOpenConns(15)
 	db.SetMaxIdleConns(3)
@@ -153,7 +153,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "shipping-service"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "shipping-service"})
 }
 
 func handleShipments(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +168,7 @@ func handleShipments(w http.ResponseWriter, r *http.Request) {
 			httpError(w, "query failed", http.StatusInternalServerError)
 			return
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 
 		type ShipmentSummary struct {
 			ID                int    `json:"id"`
@@ -187,8 +187,11 @@ func handleShipments(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var s ShipmentSummary
 			var estDel, tracking sql.NullString
-			rows.Scan(&s.ID, &s.OrderID, &s.Carrier, &tracking, &s.Status, &s.RecipientName,
-				&s.City, &s.Country, &estDel, &s.CreatedAt)
+			if err := rows.Scan(&s.ID, &s.OrderID, &s.Carrier, &tracking, &s.Status, &s.RecipientName,
+				&s.City, &s.Country, &estDel, &s.CreatedAt); err != nil {
+				httpError(w, "query failed", http.StatusInternalServerError)
+				return
+			}
 			if tracking.Valid {
 				s.TrackingNumber = tracking.String
 			}
@@ -199,7 +202,7 @@ func handleShipments(w http.ResponseWriter, r *http.Request) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(shipments)
+		_ = json.NewEncoder(w).Encode(shipments)
 
 	case http.MethodPost:
 		createShipment(w, r)
@@ -252,7 +255,7 @@ func createShipment(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "shipment transaction failed", http.StatusInternalServerError)
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	var shipmentID int
 	err = tx.QueryRow(
@@ -292,7 +295,9 @@ func createShipment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	publishEvent(r.Context(), "shipment.created", map[string]interface{}{
+	// The shipment is committed. publishEvent logs a failed publication, and the
+	// creation response still identifies the stored shipment.
+	_ = publishEvent(r.Context(), "shipment.created", map[string]interface{}{
 		"shipment_id":     shipmentID,
 		"order_id":        req.OrderID,
 		"tracking_number": trackingNumber,
@@ -305,7 +310,7 @@ func createShipment(w http.ResponseWriter, r *http.Request) {
 func writeShipmentResult(w http.ResponseWriter, code, shipmentID int, trackingNumber, carrier string, estimatedDelivery time.Time) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"shipment_id":        shipmentID,
 		"tracking_number":    trackingNumber,
 		"carrier":            carrier,
@@ -348,7 +353,7 @@ func handleShipment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s)
+	_ = json.NewEncoder(w).Encode(s)
 }
 
 func handleTrack(w http.ResponseWriter, r *http.Request) {
@@ -378,7 +383,7 @@ func handleTrack(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "query failed", http.StatusInternalServerError)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type Event struct {
 		Status      string `json:"status"`
@@ -390,12 +395,15 @@ func handleTrack(w http.ResponseWriter, r *http.Request) {
 	events := []Event{}
 	for rows.Next() {
 		var e Event
-		rows.Scan(&e.Status, &e.Location, &e.Description, &e.OccurredAt)
+		if err := rows.Scan(&e.Status, &e.Location, &e.Description, &e.OccurredAt); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
+		}
 		events = append(events, e)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"tracking_number": tracking,
 		"current_status":  status,
 		"events":          events,
@@ -422,7 +430,7 @@ func handleOrderShipment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"tracking_number": trackingNumber})
+	_ = json.NewEncoder(w).Encode(map[string]string{"tracking_number": trackingNumber})
 }
 
 func handleCarrierWebhook(w http.ResponseWriter, r *http.Request) {
@@ -451,7 +459,7 @@ func handleCarrierWebhook(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "shipment transaction failed", http.StatusInternalServerError)
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	var shipmentID, orderID int
 	var currentStatus string
@@ -521,7 +529,7 @@ func handleCarrierWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "accepted"})
 }
 
 func generateTrackingNumber(carrier string) string {
@@ -578,7 +586,7 @@ func publishEvent(ctx context.Context, eventType string, payload map[string]inte
 func httpError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func getEnv(key, fallback string) string {

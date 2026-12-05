@@ -91,6 +91,17 @@ func TestDashboardSummary(t *testing.T) {
 	}
 }
 
+func TestDashboardSummaryReportsQueryFailure(t *testing.T) {
+	mock := mockDatabase(t)
+	mock.ExpectQuery("SELECT COUNT").WillReturnError(errors.New("database unavailable"))
+
+	resp := httptest.NewRecorder()
+	handleSummary(resp, httptest.NewRequest(http.MethodGet, "/dashboard/summary", nil))
+	if resp.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500: %s", resp.Code, resp.Body)
+	}
+}
+
 func TestDashboardHealthReportsDatabaseFailure(t *testing.T) {
 	mock := mockDatabase(t)
 	mock.ExpectPing().WillReturnError(errors.New("database unavailable"))

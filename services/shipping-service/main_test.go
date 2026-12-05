@@ -88,7 +88,7 @@ func TestCarrierWebhookPublishesDelivery(t *testing.T) {
 			sqsClient = sqs.New(sqs.Options{
 				Region: "us-east-2", Credentials: aws.AnonymousCredentials{}, Retryer: aws.NopRetryer{},
 				HTTPClient: sqsHTTPClient(func(r *http.Request) (*http.Response, error) {
-					defer r.Body.Close()
+					defer func() { _ = r.Body.Close() }()
 					sent++
 					if err := mock.ExpectationsWereMet(); err != nil {
 						t.Errorf("published before delivery was stored: %v", err)

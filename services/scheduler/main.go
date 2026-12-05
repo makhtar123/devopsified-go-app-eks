@@ -27,7 +27,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	db.SetMaxOpenConns(5)
 	db.SetMaxIdleConns(2)
@@ -48,11 +48,13 @@ func main() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "scheduler"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "scheduler"})
 		})
 		port := getEnv("HEALTH_PORT", "8091")
 		log.Printf("Scheduler health check on :%s", port)
-		http.ListenAndServe(":"+port, mux)
+		if err := http.ListenAndServe(":"+port, mux); err != nil {
+			log.Printf("Scheduler health server: %v", err)
+		}
 	}()
 
 	// Graceful shutdown
@@ -134,20 +136,38 @@ func detectAbandonedOrders() {
 		log.Printf("abandoned_carts query error: %v", err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	count := 0
 	for rows.Next() {
 		var orderID int
 		var customerID string
-		rows.Scan(&orderID, &customerID)
+		if err := rows.Scan(&orderID, &customerID); err != nil {
+			log.Printf("Read abandoned order: %v", err)
+			continue
+		}
 
 		// Cancel the order
-		db.Exec("UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1", orderID)
+		result, err := db.Exec("UPDATE orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1 AND status = 'pending'", orderID)
+		if err != nil {
+			log.Printf("Cancel abandoned order #%d: %v", orderID, err)
+			continue
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			log.Printf("Verify cancellation for order #%d: %v", orderID, err)
+			continue
+		}
+		if updated == 0 {
+			continue
+		}
 
 		// Publish cancellation event (would trigger inventory release via worker)
 		log.Printf("Cancelled abandoned order #%d (customer: %s)", orderID, customerID)
 		count++
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("Read abandoned orders: %v", err)
 	}
 
 	if count > 0 {
@@ -160,11 +180,14 @@ func retryFailedPayments() {
 	cutoff := time.Now().Add(-1 * time.Hour)
 
 	var count int
-	db.QueryRow(
+	if err := db.QueryRow(
 		`SELECT COUNT(*) FROM payments
 		 WHERE status = 'failed' AND created_at > $1`,
 		cutoff,
-	).Scan(&count)
+	).Scan(&count); err != nil {
+		log.Printf("Look up payments eligible for retry: %v", err)
+		return
+	}
 
 	if count > 0 {
 		log.Printf("Found %d failed payments eligible for retry", count)
@@ -180,10 +203,22 @@ func generateDigest() {
 
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 
-	db.QueryRow("SELECT COUNT(*) FROM orders WHERE created_at >= $1", today).Scan(&totalOrders)
-	db.QueryRow("SELECT COUNT(*) FROM orders WHERE status = 'pending'").Scan(&pendingOrders)
-	db.QueryRow("SELECT COUNT(*) FROM orders WHERE status = 'delivered' AND updated_at >= $1", today).Scan(&completedOrders)
-	db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status = 'completed' AND created_at >= $1", today).Scan(&totalRevenue)
+	if err := db.QueryRow("SELECT COUNT(*) FROM orders WHERE created_at >= $1", today).Scan(&totalOrders); err != nil {
+		log.Printf("Count orders for daily digest: %v", err)
+		return
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM orders WHERE status = 'pending'").Scan(&pendingOrders); err != nil {
+		log.Printf("Count pending orders for daily digest: %v", err)
+		return
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM orders WHERE status = 'delivered' AND updated_at >= $1", today).Scan(&completedOrders); err != nil {
+		log.Printf("Count delivered orders for daily digest: %v", err)
+		return
+	}
+	if err := db.QueryRow("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status = 'completed' AND created_at >= $1", today).Scan(&totalRevenue); err != nil {
+		log.Printf("Calculate revenue for daily digest: %v", err)
+		return
+	}
 
 	log.Printf("Daily digest - Orders today: %d, Pending: %d, Completed: %d, Revenue: %.2f",
 		totalOrders, pendingOrders, completedOrders, totalRevenue)

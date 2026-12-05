@@ -1,0 +1,44 @@
+{{- $service := .Values.services.scheduler -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scheduler-deployment
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app: scheduler
+spec:
+  replicas: {{ $service.replicaCount }}
+  # Stop the old scheduler before starting jobs in the replacement pod.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: scheduler
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ list .Values.secrets.database .Values.secrets.databaseRevision | toJson | sha256sum | quote }}
+      labels:
+        app: scheduler
+    spec:
+      containers:
+        - name: scheduler
+          image: {{ printf "%s:%s" $service.image.repository $service.image.tag | quote }}
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.database | quote }}
+                  key: DATABASE_URL
+            - name: HEALTH_PORT
+              value: {{ $service.healthPort | quote }}
+          ports:
+            - name: http
+              containerPort: {{ $service.healthPort }}
+{{- with $service.resources }}
+          resources:
+{{- toYaml . | nindent 12 }}
+{{- end }}
+{{- with .Values.httpProbes }}
+{{- toYaml . | nindent 10 }}
+{{- end }}

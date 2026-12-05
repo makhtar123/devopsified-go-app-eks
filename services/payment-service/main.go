@@ -37,7 +37,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	db.SetMaxOpenConns(25)
 	db.SetMaxIdleConns(5)
@@ -138,7 +138,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "payment-service"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "payment-service"})
 }
 
 func handleCharge(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +188,7 @@ func handleCharge(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "transaction failed", http.StatusInternalServerError)
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	var insertedID string
 	err = tx.QueryRow(
@@ -246,7 +246,7 @@ func writeChargeResult(w http.ResponseWriter, paymentID string, orderID int, amo
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"payment_id": paymentID,
 		"order_id":   orderID,
 		"amount":     amount,
@@ -286,7 +286,7 @@ func handleRefund(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "transaction failed", http.StatusInternalServerError)
 		return
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	var originalAmount float64
 	var orderID int
@@ -307,7 +307,7 @@ func handleRefund(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if paymentStatus != "completed" && !(once && paymentStatus == "partially_refunded") {
+	if paymentStatus != "completed" && (!once || paymentStatus != "partially_refunded") {
 		httpError(w, "can only refund completed payments", http.StatusConflict)
 		return
 	}
@@ -370,7 +370,7 @@ func handleRefund(w http.ResponseWriter, r *http.Request) {
 	})
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"refund_id":  refundID,
 		"payment_id": req.PaymentID,
 		"amount":     refundAmount,
@@ -387,7 +387,7 @@ func handleLedger(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "query failed", http.StatusInternalServerError)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type Entry struct {
 		ID          int     `json:"id"`
@@ -403,12 +403,15 @@ func handleLedger(w http.ResponseWriter, r *http.Request) {
 	entries := []Entry{}
 	for rows.Next() {
 		var e Entry
-		rows.Scan(&e.ID, &e.PaymentID, &e.EntryType, &e.Debit, &e.Credit, &e.Currency, &e.Description, &e.CreatedAt)
+		if err := rows.Scan(&e.ID, &e.PaymentID, &e.EntryType, &e.Debit, &e.Credit, &e.Currency, &e.Description, &e.CreatedAt); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
+		}
 		entries = append(entries, e)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(entries)
+	_ = json.NewEncoder(w).Encode(entries)
 }
 
 func handleBalance(w http.ResponseWriter, r *http.Request) {
@@ -419,18 +422,24 @@ func handleBalance(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var totalCharged, totalRefunded float64
-	db.QueryRow(
+	if err := db.QueryRow(
 		"SELECT COALESCE(SUM(amount), 0) FROM payments WHERE customer_id = $1 AND status IN ('completed', 'partially_refunded', 'refunded') AND (method IS NULL OR method != 'refund')",
 		customerID,
-	).Scan(&totalCharged)
+	).Scan(&totalCharged); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 
-	db.QueryRow(
+	if err := db.QueryRow(
 		"SELECT COALESCE(SUM(amount), 0) FROM payments WHERE customer_id = $1 AND method = 'refund'",
 		customerID,
-	).Scan(&totalRefunded)
+	).Scan(&totalRefunded); err != nil {
+		httpError(w, "query failed", http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"customer_id":    customerID,
 		"total_charged":  totalCharged,
 		"total_refunded": totalRefunded,
@@ -482,7 +491,7 @@ func publishEvent(ctx context.Context, eventType string, payload map[string]inte
 func httpError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func getEnv(key, fallback string) string {

@@ -83,7 +83,7 @@ func main() {
 
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "api-gateway"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "api-gateway"})
 }
 
 func handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +117,7 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"token": tokenString})
+	_ = json.NewEncoder(w).Encode(map[string]string{"token": tokenString})
 }
 
 func handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -158,7 +158,7 @@ func handleRegister(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"message": "registered",
 		"email":   req.Email,
 		"token":   tokenString,
@@ -276,7 +276,7 @@ func validateToken(r *http.Request) (jwt.MapClaims, error) {
 func httpError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func getEnv(key, fallback string) string {
@@ -309,6 +309,8 @@ func gracefulShutdown(server *http.Server) {
 		log.Println("Shutting down...")
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		server.Shutdown(ctx)
+		if err := server.Shutdown(ctx); err != nil {
+			log.Printf("graceful shutdown error: %v", err)
+		}
 	})
 }

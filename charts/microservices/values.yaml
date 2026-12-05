@@ -96,6 +96,19 @@ services:
       limits:
         memory: 256Mi
 
+  scheduler:
+    replicaCount: 1
+    image:
+      repository: makhtar123/eks-v2-scheduler
+      tag: v2
+    healthPort: 8091
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 128Mi
+
   shippingService:
     replicaCount: 1
     image:

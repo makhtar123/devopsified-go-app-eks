@@ -54,7 +54,7 @@ func TestPollAndProcessAcknowledgesOnlySuccessfulMessages(t *testing.T) {
 			queue := sqs.New(sqs.Options{
 				Region: "us-east-2", Credentials: aws.AnonymousCredentials{}, Retryer: aws.NopRetryer{},
 				HTTPClient: sqsHTTPClient(func(r *http.Request) (*http.Response, error) {
-					defer r.Body.Close()
+					defer func() { _ = r.Body.Close() }()
 					var request struct{ QueueUrl, ReceiptHandle string }
 					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 						t.Fatal(err)

@@ -28,7 +28,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(3)
@@ -119,11 +119,13 @@ func migrate() {
 	}
 
 	for _, t := range templates {
-		db.Exec(
+		if _, err := db.Exec(
 			`INSERT INTO notification_templates (id, channel, subject, body)
 			 VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING`,
 			t.id, t.channel, t.subject, t.body,
-		)
+		); err != nil {
+			log.Fatalf("Seed notification template %s: %v", t.id, err)
+		}
 	}
 
 	log.Println("Notification service migrations complete")
@@ -136,7 +138,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "notification-service"})
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "service": "notification-service"})
 }
 
 func handleSend(w http.ResponseWriter, r *http.Request) {
@@ -172,10 +174,12 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 		"SELECT subject, body FROM notification_templates WHERE id = $1",
 		req.Template,
 	).Scan(&subject, &body)
-	if err != nil {
-		// Use template name as-is if not found
+	if err == sql.ErrNoRows {
 		subject = req.Template
 		body = req.Template
+	} else if err != nil {
+		httpError(w, "template lookup failed", http.StatusInternalServerError)
+		return
 	}
 
 	metadata, _ := json.Marshal(req.Data)
@@ -215,7 +219,7 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"id":        notifID,
 		"recipient": req.Recipient,
 		"channel":   req.Channel,
@@ -240,7 +244,7 @@ func handleHistory(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "query failed", http.StatusInternalServerError)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type Notif struct {
 		ID        int    `json:"id"`
@@ -257,7 +261,10 @@ func handleHistory(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var n Notif
 		var sentAt sql.NullString
-		rows.Scan(&n.ID, &n.Recipient, &n.Channel, &n.Template, &n.Subject, &n.Status, &sentAt, &n.CreatedAt)
+		if err := rows.Scan(&n.ID, &n.Recipient, &n.Channel, &n.Template, &n.Subject, &n.Status, &sentAt, &n.CreatedAt); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
+		}
 		if sentAt.Valid {
 			n.SentAt = sentAt.String
 		}
@@ -265,7 +272,7 @@ func handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(notifs)
+	_ = json.NewEncoder(w).Encode(notifs)
 }
 
 func handleTemplates(w http.ResponseWriter, r *http.Request) {
@@ -274,7 +281,7 @@ func handleTemplates(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "query failed", http.StatusInternalServerError)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	type Template struct {
 		ID      string `json:"id"`
@@ -286,18 +293,21 @@ func handleTemplates(w http.ResponseWriter, r *http.Request) {
 	templates := []Template{}
 	for rows.Next() {
 		var t Template
-		rows.Scan(&t.ID, &t.Channel, &t.Subject, &t.Body)
+		if err := rows.Scan(&t.ID, &t.Channel, &t.Subject, &t.Body); err != nil {
+			httpError(w, "query failed", http.StatusInternalServerError)
+			return
+		}
 		templates = append(templates, t)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(templates)
+	_ = json.NewEncoder(w).Encode(templates)
 }
 
 func httpError(w http.ResponseWriter, msg string, code int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func getEnv(key, fallback string) string {
