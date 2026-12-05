@@ -6,7 +6,6 @@ secrets:
   # Bump after an in-place change to the corresponding Secret managed by ESO.
   databaseRevision: ""
   apiGatewayRevision: ""
-
 sqs:
   region: us-east-2
   queueSecretName: sqs-config
@@ -14,7 +13,6 @@ sqs:
   configRevision: ""
   producerServiceAccountName: sqs-producer
   consumerServiceAccountName: sqs-consumer
-
 # Shared probes for the HTTP services. The worker has its own health port.
 httpProbes:
   startupProbe:
@@ -37,70 +35,63 @@ httpProbes:
     periodSeconds: 10
     timeoutSeconds: 3
     failureThreshold: 6
-
 services:
   apiGateway:
     replicaCount: 1
     image:
-      repository: makhtar123/eks-v2-api-gateway
-      tag: v2
+      repository: ghcr.io/makhtar123/eks-v2-api-gateway
+      tag: c3f589f4baabbc0caaad640da399093f582db4a1
     resources: {}
-
   dashboardApi:
     replicaCount: 1
     image:
-      repository: makhtar123/eks-v2-dashboard-api
-      tag: v1
+      repository: ghcr.io/makhtar123/eks-v2-dashboard-api
+      tag: c3f589f4baabbc0caaad640da399093f582db4a1
     resources: {}
-
   inventoryService:
     replicaCount: 1
     image:
-      repository: makhtar123/eks-v2-inventory-service
-      tag: v2
+      repository: ghcr.io/makhtar123/eks-v2-inventory-service
+      tag: c3f589f4baabbc0caaad640da399093f582db4a1
     resources:
       requests:
         cpu: 100m
         memory: 128Mi
       limits:
         memory: 256Mi
-
   notificationService:
     replicaCount: 1
     image:
-      repository: makhtar123/eks-v2-notification-service
-      tag: v2
+      repository: ghcr.io/makhtar123/eks-v2-notification-service
+      tag: c3f589f4baabbc0caaad640da399093f582db4a1
     resources:
       requests:
         cpu: 100m
         memory: 128Mi
       limits:
         memory: 256Mi
-
   orderService:
     replicaCount: 1
     image:
-      repository: makhtar123/eks-v2-order-service
-      tag: v3
+      repository: ghcr.io/makhtar123/eks-v2-order-service
+      tag: c3f589f4baabbc0caaad640da399093f582db4a1
     resources: {}
-
   paymentService:
     replicaCount: 1
     image:
-      repository: makhtar123/eks-v2-payment-service
-      tag: v3
+      repository: ghcr.io/makhtar123/eks-v2-payment-service
+      tag: c3f589f4baabbc0caaad640da399093f582db4a1
     resources:
       requests:
         cpu: 100m
         memory: 128Mi
       limits:
         memory: 256Mi
-
   scheduler:
     replicaCount: 1
     image:
-      repository: makhtar123/eks-v2-scheduler
-      tag: v2
+      repository: ghcr.io/makhtar123/eks-v2-scheduler
+      tag: c3f589f4baabbc0caaad640da399093f582db4a1
     healthPort: 8091
     resources:
       requests:
@@ -108,24 +99,22 @@ services:
         memory: 64Mi
       limits:
         memory: 128Mi
-
   shippingService:
     replicaCount: 1
     image:
-      repository: makhtar123/eks-v2-shipping-service
-      tag: v3
+      repository: ghcr.io/makhtar123/eks-v2-shipping-service
+      tag: c3f589f4baabbc0caaad640da399093f582db4a1
     resources:
       requests:
         cpu: 100m
         memory: 128Mi
       limits:
         memory: 256Mi
-
   worker:
     replicaCount: 1
     image:
-      repository: makhtar123/eks-v2-worker
-      tag: v2
+      repository: ghcr.io/makhtar123/eks-v2-worker
+      tag: c3f589f4baabbc0caaad640da399093f582db4a1
     resources:
       requests:
         cpu: 100m
