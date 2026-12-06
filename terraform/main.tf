@@ -191,7 +191,7 @@ module "ebs_csi_pod_identity" {
 
 module "external_secrets_pod_identity" {
   source = "terraform-aws-modules/eks-pod-identity/aws"
-
+  version = "~> 2.0"
   name = "${local.name}-external-secrets"
 
   additional_policy_arns = {

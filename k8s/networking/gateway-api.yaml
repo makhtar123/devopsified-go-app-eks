@@ -34,6 +34,51 @@ spec:
       allowedRoutes:
         namespaces:
           from: Same
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: makhtar.xyz
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: mesh-gateway
+  namespace: default
+  annotations:
+    networking.istio.io/service-type: ClusterIP
+spec:
+  infrastructure:
+    labels:
+      istio.io/dataplane-mode: "none"
+  gatewayClassName: istio
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: alb-to-istio
+  namespace: default
+spec:
+  parentRefs:
+    - name: microservices-gateway
+      sectionName: https
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: mesh-gateway-istio
+          port: 80
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -42,7 +87,7 @@ metadata:
   namespace: default
 spec:
   parentRefs:
-    - name: microservices-gateway
+    - name: mesh-gateway  
 
   rules:
     - matches:
@@ -66,6 +111,23 @@ spec:
         - name: dashboard-api
           port: 8086
 ---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: https-redirect
+  namespace: default
+spec:
+  parentRefs:
+    - name: microservices-gateway
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            port: 443
+            statusCode: 301
+---
 apiVersion: gateway.k8s.aws/v1
 kind: TargetGroupConfiguration
 metadata:
@@ -74,6 +136,10 @@ metadata:
 spec:
   defaultConfiguration:
     targetType: ip
+    protocol: HTTP
     healthCheckConfig:
-      healthCheckPath: /healthz
-
+      healthCheckProtocol: HTTP
+      healthCheckPort: "15021"
+      healthCheckPath: /healthz/ready
+      matcher:
+        httpCode: "200"

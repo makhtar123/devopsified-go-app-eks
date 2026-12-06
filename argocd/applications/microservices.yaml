@@ -13,7 +13,7 @@ spec:
 
   source:
     repoURL: https://github.com/makhtar123/devopsified-go-app-eks.git
-    targetRevision: main
+    targetRevision: feature/add-tls
     path: charts/microservices
     helm:
       releaseName: microservices
@@ -28,3 +28,9 @@ spec:
     automated:
       prune: true
       selfHeal: true
+    managedNamespaceMetadata:
+      labels:
+        istio.io/dataplane-mode: ambient
+   
+    syncOptions:
+      - CreateNamespace=true

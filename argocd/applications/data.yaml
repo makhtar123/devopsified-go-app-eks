@@ -13,7 +13,7 @@ spec:
 
   source:
     repoURL: https://github.com/makhtar123/devopsified-go-app-eks.git
-    targetRevision: HEAD
+    targetRevision: feature/add-tls
     path: charts/data
     helm:
       releaseName: data

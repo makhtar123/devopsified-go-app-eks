@@ -1,0 +1,52 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: external-dns
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+  annotations:
+    argocd.argoproj.io/sync-wave: "4"
+spec:
+  project: default
+
+  source:
+    repoURL: https://kubernetes-sigs.github.io/external-dns/
+    chart: external-dns
+    targetRevision: "1.24.0"
+    helm:
+      releaseName: external-dns
+      valuesObject:
+        provider:
+          name: aws
+
+        sources:
+          - gateway-httproute
+
+        domainFilters:
+          - makhtar.xyz
+
+        policy: upsert-only
+
+        registry: txt
+        txtOwnerId: makhtar-eks
+
+        interval: 1m
+
+        serviceAccount:
+          create: true
+          name: external-dns
+
+        extraArgs:
+          - --aws-zone-type=public
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: external-dns
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
