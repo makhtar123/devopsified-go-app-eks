@@ -26,7 +26,7 @@ spec:
         domainFilters:
           - makhtar.xyz
 
-        policy: upsert-only
+        policy: sync
 
         registry: txt
         txtOwnerId: makhtar-eks
