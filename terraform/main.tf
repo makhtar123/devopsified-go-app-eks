@@ -122,6 +122,9 @@ module "karpenter" {
   # Use the larger inline-role policy limit for the controller permissions.
   enable_inline_policy = true
 
+  # Keep the role name stable for the EC2NodeClass in Git.
+  node_iam_role_use_name_prefix = false
+
   # Attach additional IAM policies to the Karpenter node IAM role
   node_iam_role_additional_policies = {
     AmazonSSMManagedInstanceCore = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
