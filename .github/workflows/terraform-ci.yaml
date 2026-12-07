@@ -69,4 +69,6 @@ jobs:
 
       - name: Scan Terraform for misconfigurations
         if: matrix.directory == 'terraform'
-        run: trivy config --severity HIGH,CRITICAL --exit-code 1 --format table .
+        run: |
+          trivy config --misconfig-scanners terraform \
+            --severity HIGH,CRITICAL --exit-code 1 --format table .
