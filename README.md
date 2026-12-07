@@ -1,21 +1,23 @@
 # Operating Go Microservices on Amazon EKS
 
-**Status:** Work in progress
-
 This DevOps portfolio project deploys and operates an existing Go order-fulfillment application on Amazon EKS. It focuses on provisioning the cluster, securing access, automating releases, and observing the application in operation.
+
+## Tools and technologies
+
+| Area | Tools and technologies | Role in this project |
+| --- | --- | --- |
+| GitOps | Argo CD, Helm | Package workloads and reconcile platform components and applications from Git. |
+| Traffic and DNS | AWS Load Balancer Controller, ExternalDNS | Provision the ALB from Gateway API resources and publish DNS records. |
+| Mesh and certificates | Istio ambient mode, cert-manager | Encrypt traffic between workloads with mTLS and manage Kubernetes certificates. |
+| Access and secrets | Tailscale, EKS Pod Identity Agent, External Secrets Operator (ESO) | Connect operators to the private Kubernetes API, provide AWS credentials to workloads, and sync secrets from AWS. |
+| Capacity and storage | Karpenter, Metrics Server, Amazon EBS CSI driver | Provision worker nodes, supply resource metrics for autoscaling, and provision persistent volumes. |
+| Observability | Prometheus, Grafana, Kiali | Collect cluster metrics, visualize them in dashboards, and inspect service mesh traffic. |
 
 ## Cluster architecture
 
-Terraform provisions the EKS cluster and its VPC. A managed Bottlerocket node group provides baseline capacity, and Karpenter adds nodes when workloads need more room. Helm packages the Go services, PostgreSQL, and Redis. PostgreSQL uses persistent gp3 volumes through the Amazon EBS CSI driver. Application services publish order workflow events to Amazon SQS, where a worker consumes them. A dead-letter queue holds messages that exceed the configured receive limit. [Terraform configuration](terraform/) · [Helm charts](charts/)
+Terraform provisions the EKS cluster and its VPC. A managed Bottlerocket node group provides baseline capacity, and Karpenter adds nodes when workloads need more room. Helm packages the Go services, PostgreSQL, and Redis. PostgreSQL, Redis, and Prometheus use the persistent gp3 volumes through the Amazon EBS CSI driver. Application services publish order workflow events to Amazon SQS, where a worker consumes them. A dead-letter queue holds messages that exceed the configured receive limit. [Terraform configuration](terraform/) · [Helm charts](charts/)
 
-```mermaid
-flowchart LR
-    Client[Browser or API client] -->|HTTPS| ALB[Public AWS ALB]
-    ALB -->|HTTP inside the VPC| Ingress[Istio ingress gateway]
-    Ingress -->|mTLS| App[Go API gateway and dashboard]
-    Operator[Operator workstation] -->|Tailscale| Router[Private EC2 subnet router]
-    Router -->|HTTPS| EKS[Private EKS Kubernetes API]
-```
+![Cluster Architecture](images/go-eks.jpg)
 
 ### Gateway API, HTTPS, and mesh mTLS
 
