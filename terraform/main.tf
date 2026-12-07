@@ -14,7 +14,7 @@ locals {
   environment = "dev"
   region      = "us-east-2"
 
-  name = "${local.project}-${local.environment}"
+  name     = "${local.project}-${local.environment}"
   vpc_cidr = "10.0.0.0/16"
   azs      = slice(data.aws_availability_zones.available.names, 0, 3)
   tags = {
@@ -52,15 +52,27 @@ module "vpc" {
 }
 
 module "eks" {
-  source = "terraform-aws-modules/eks/aws"
-  version = "~> 21.0"
+  source             = "terraform-aws-modules/eks/aws"
+  version            = "~> 21.0"
   name               = "${local.name}-eks"
   kubernetes_version = "1.37"
 
   # Gives Terraform identity admin access to cluster which will
   # allow deploying resources (Karpenter) into the cluster
   enable_cluster_creator_admin_permissions = true
-  endpoint_public_access                   = true
+  endpoint_public_access                   = false
+  endpoint_private_access                  = true
+
+  security_group_additional_rules = {
+    ingress_tailscale = {
+      description              = "Allow EKS API access from Tailscale"
+      protocol                 = "tcp"
+      from_port                = 443
+      to_port                  = 443
+      type                     = "ingress"
+      source_security_group_id = aws_security_group.tailscale.id
+    }
+  }
 
   # EKS Provisioned Control Plane configuration
   control_plane_scaling_config = {
@@ -72,20 +84,21 @@ module "eks" {
     eks-pod-identity-agent = {
       before_compute = true
     }
-    kube-proxy = {}
+    kube-proxy     = {}
+    metrics-server = {}
     vpc-cni = {
       before_compute = true
     }
     aws-ebs-csi-driver = {
-    pod_identity_association = [{
-      role_arn        = module.ebs_csi_pod_identity.iam_role_arn
-      service_account = "ebs-csi-controller-sa"
-    }]
-  }
+      pod_identity_association = [{
+        role_arn        = module.ebs_csi_pod_identity.iam_role_arn
+        service_account = "ebs-csi-controller-sa"
+      }]
+    }
   }
 
-  vpc_id                   = module.vpc.vpc_id
-  subnet_ids               = module.vpc.private_subnets
+  vpc_id     = module.vpc.vpc_id
+  subnet_ids = module.vpc.private_subnets
 
   eks_managed_node_groups = {
     karpenter = {
@@ -114,7 +127,7 @@ module "eks" {
 }
 
 module "karpenter" {
-  source = "terraform-aws-modules/eks/aws//modules/karpenter"
+  source  = "terraform-aws-modules/eks/aws//modules/karpenter"
   version = "~> 21.0"
 
   cluster_name = module.eks.cluster_name
@@ -193,9 +206,9 @@ module "ebs_csi_pod_identity" {
 }
 
 module "external_secrets_pod_identity" {
-  source = "terraform-aws-modules/eks-pod-identity/aws"
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
   version = "~> 2.0"
-  name = "${local.name}-external-secrets"
+  name    = "${local.name}-external-secrets"
 
   additional_policy_arns = {
     secrets_manager = aws_iam_policy.external_secrets.arn

@@ -4,9 +4,9 @@ data "aws_route53_zone" "main" {
 }
 
 module "external_dns_pod_identity" {
-  source = "terraform-aws-modules/eks-pod-identity/aws"
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
   version = "~> 2.0"
-  name = "${local.name}-external-dns"
+  name    = "${local.name}-external-dns"
 
   attach_external_dns_policy = true
 

@@ -5,5 +5,5 @@ output "sqs_queue_url" {
 
 output "vpc-id" {
   description = "ID of VPC"
-  value = module.vpc.vpc_id
+  value       = module.vpc.vpc_id
 }
