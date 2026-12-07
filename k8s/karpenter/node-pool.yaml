@@ -12,7 +12,7 @@ spec:
       requirements:
         - key: node.kubernetes.io/instance-type
           operator: In
-          values: [t3.medium]
+          values: [t3.medium, t3.large]
         - key: kubernetes.io/arch
           operator: In
           values: [amd64]
@@ -23,7 +23,7 @@ spec:
           operator: In
           values: [on-demand]
   limits:
-    cpu: "4"
+    cpu: "6"
   disruption:
     consolidationPolicy: WhenEmpty
     consolidateAfter: 5m
