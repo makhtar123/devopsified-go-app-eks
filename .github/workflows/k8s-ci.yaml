@@ -2,7 +2,7 @@ name: Kubernetes CI
 
 on:
   pull_request:
-    branches: [feature/add-tls]
+    branches: [main]
     paths:
       - 'argocd/**'
       - 'k8s/**'
@@ -11,7 +11,7 @@ on:
       - '.github/workflows/k8s-ci.yaml'
 
   push:
-    branches: [feature/add-tls]
+    branches: [main]
     paths:
       - 'argocd/**'
       - 'k8s/**'
