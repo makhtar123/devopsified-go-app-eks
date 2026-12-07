@@ -17,7 +17,7 @@ This DevOps portfolio project deploys and operates an existing Go order-fulfillm
 
 Terraform provisions the EKS cluster and its VPC. A managed Bottlerocket node group provides baseline capacity, and Karpenter adds nodes when workloads need more room. Helm packages the Go services, PostgreSQL, and Redis. PostgreSQL, Redis, and Prometheus use the persistent gp3 volumes through the Amazon EBS CSI driver. Application services publish order workflow events to Amazon SQS, where a worker consumes them. A dead-letter queue holds messages that exceed the configured receive limit. [Terraform configuration](terraform/) · [Helm charts](charts/)
 
-![Cluster Architecture](images/go-eks.jpg)
+![Cluster Architecture](images/Secure-GitOps-AWS-EKS-Architecture.png)
 
 ### Gateway API, HTTPS, and mesh mTLS
 
