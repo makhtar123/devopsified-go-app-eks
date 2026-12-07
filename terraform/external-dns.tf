@@ -1,5 +1,5 @@
 data "aws_route53_zone" "main" {
-  name         = "makhtar.xyz."
+  name         = var.route53_zone_name
   private_zone = false
 }
 

@@ -1,0 +1,15 @@
+extends: default
+
+ignore: |
+  **/templates/**
+  **/charts/**
+
+rules:
+  line-length: disable
+  trailing-spaces: disable
+  document-start: disable
+  truthy: disable
+
+  indentation:
+    spaces: 2
+    indent-sequences: consistent
