@@ -1,0 +1,49 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kiali-operator
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  project: default
+
+  source:
+    repoURL: https://kiali.org/helm-charts
+    chart: kiali-operator
+    targetRevision: "2.35.0"
+    helm:
+      valuesObject:
+        clusterRoleCreator: true
+
+        cr:
+          create: true
+          namespace: istio-system
+          spec:
+            auth:
+              strategy: token
+
+            deployment:
+              cluster_wide_access: true
+              view_only_mode: true
+
+            external_services:
+              prometheus:
+                url: http://monitoring-stack-kube-prom-prometheus.monitoring.svc.cluster.local:9090
+              grafana:
+                enabled: false
+              tracing:
+                enabled: false
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kiali-operator
+
+  syncPolicy:
+    automated:
+      selfHeal: true
+      prune: true
+    syncOptions:
+      - CreateNamespace=true

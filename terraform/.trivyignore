@@ -1,0 +1,5 @@
+# Tailscale and EKS worker nodes use outbound internet access in the dev cluster.
+AVD-AWS-0104
+
+# The Terraform state bucket intentionally uses S3-managed encryption (SSE-S3).
+AVD-AWS-0132

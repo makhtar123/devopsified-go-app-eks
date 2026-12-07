@@ -1,7 +1,7 @@
 module "sqs" {
-  source = "terraform-aws-modules/sqs/aws"
+  source  = "terraform-aws-modules/sqs/aws"
   version = "5.2.2"
-  name = "${local.name}-microservices-events"
+  name    = "${local.name}-microservices-events"
 
   visibility_timeout_seconds = 30
   receive_wait_time_seconds  = 20
@@ -82,5 +82,5 @@ resource "aws_ssm_parameter" "sqs_queue_url" {
   name  = "/microservices/sqs/queue-url"
   type  = "String"
   value = module.sqs.queue_url
-  tags = local.tags
+  tags  = local.tags
 }

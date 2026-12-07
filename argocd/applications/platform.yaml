@@ -13,7 +13,7 @@ spec:
 
   source:
     repoURL: https://github.com/makhtar123/devopsified-go-app-eks.git
-    targetRevision: HEAD
+    targetRevision: main
     path: k8s/platform/
     directory:
       recurse: true
